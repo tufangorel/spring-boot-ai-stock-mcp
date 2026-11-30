@@ -79,6 +79,8 @@ public class QuoteService {
 		if (text.isEmpty() || text.length() > 100) {
 			throw new IllegalArgumentException("Give a company name or ticker of 1 to 100 characters.");
 		}
+		QuestionLanguage.reject(text);
+		SymbolLookup.reject(text);
 		String key = text.toLowerCase(Locale.ROOT);
 		Optional<SymbolMatches> cached = searches.get(key);
 		if (cached.isPresent()) {

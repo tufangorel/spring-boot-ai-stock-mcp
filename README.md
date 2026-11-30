@@ -152,7 +152,64 @@ Tickers can be written as `asels`, `ASELS.IS` or `BIST:ASELS`. Each quote has it
 | `1y` | `1wk`, `1d`, `1mo` |
 | `5y` | `1mo`, `1wk` |
 
-Invalid input, such as an unknown range, comes back as an MCP tool error with a message the model can act on.
+Invalid input, such as an unknown range, comes back as an MCP tool error with a message the model can act on. A tool argument whose letters are not English or Turkish is the tool error `The text must be in English or Turkish.` `findSymbol` accepts a company name or a ticker, such as `aselsan` or `turk hava`, and rejects a question with `Give a company name or ticker, not a question.` `getQuote` and `getHistory` still accept only a ticker.
+
+```mermaid
+flowchart TD
+    Tool["findSymbol, getQuote, or getHistory"] --> Letters{"Letters are English or Turkish"}
+    Letters -->|no| ToolError["Tool error, provider not called"]
+    Letters -->|yes| Lookup{"findSymbol is a name or ticker"}
+    Lookup -->|no| QuestionError["Tool error, TradingView not called"]
+    Lookup -->|yes| Find["TradingView search"]
+    Letters -->|yes| Ticker{"getQuote or getHistory ticker"}
+    Ticker -->|no| TickerError["Existing not-a-ticker tool error"]
+    Ticker -->|yes| Provider["TradingView quote or Yahoo history"]
+```
+
+A valid lookup is a `findSymbol` call with a company name. The server searches TradingView and returns the matches as text:
+
+```json
+{ "name": "findSymbol", "arguments": { "query": "aselsan" } }
+```
+
+```json
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"query\":\"aselsan\",\"matches\":[{\"symbol\":\"ASELS\",\"name\":\"Aselsan\",\"exchange\":\"BIST\"}]}"
+    }
+  ],
+  "isError": false
+}
+```
+
+An invalid lookup does not call TradingView or Yahoo. The same tool returns `isError: true` and the reason as the text. A question:
+
+```json
+{ "name": "findSymbol", "arguments": { "query": "how is the wheather today ?" } }
+```
+
+```json
+{
+  "content": [
+    { "type": "text", "text": "Give a company name or ticker, not a question." }
+  ],
+  "isError": true
+}
+```
+
+A query in another script, such as `ما هو سعر ASELS؟`, uses the same error shape with the text `The text must be in English or Turkish.`
+
+| Lookup | Call | Result |
+|--------|------|--------|
+| Valid name | `findSymbol` `aselsan` | TradingView search, matches as above |
+| Valid name | `findSymbol` `turk hava` | TradingView search |
+| Valid ticker | `getQuote` `["ASELS"]` or `getHistory` `ASELS` | Quote or history |
+| Invalid question | `findSymbol` `how is the wheather today ?` | Tool error, provider not called |
+| Invalid script | `findSymbol` `ما هو سعر ASELS؟` | Tool error `The text must be in English or Turkish.` |
+| Invalid ticker | `getQuote` or `getHistory` `ASELS?` | Tool error `"ASELS?" is not a Borsa Istanbul ticker such as ASELS. Use findSymbol to look up a company by name.` |
+| Invalid script | `getQuote` or `getHistory` with Arabic text | Tool error `The text must be in English or Turkish.` |
 
 ## Running Stock Agent And MCP Server
 
@@ -983,9 +1040,29 @@ The tests make no network calls:
 
 JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw verify` runs the unit tests and the Spring or MCP tests in one pass, so each module has one coverage result. The `eval` tag is not included. These are the totals from that run:
 
-| Module | What `./mvnw verify` runs | Line coverage | Branch coverage |
-|--------|---------------------------|---------------|-----------------|
-| `spring-boot-ai-stock-mcp-server` | Unit tests and the MCP client test | 99.5% | 99.4% |
-| `spring-boot-ai-stock-agent` | Unit tests and the Spring context tests. The `eval` tag is excluded. | 100% | 98% |
+<table>
+  <thead>
+    <tr>
+      <th>Module</th>
+      <th>What <code>./mvnw verify</code> runs</th>
+      <th>Line coverage</th>
+      <th>Branch coverage</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>spring-boot-ai-stock-mcp-server</code></td>
+      <td>Unit tests and the MCP client test</td>
+      <td style="background-color:#ffe0b2">99.5%</td>
+      <td style="background-color:#ffe0b2">99.5%</td>
+    </tr>
+    <tr>
+      <td><code>spring-boot-ai-stock-agent</code></td>
+      <td>Unit tests and the Spring context tests. The <code>eval</code> tag is excluded.</td>
+      <td style="background-color:#c8e6c9">100%</td>
+      <td style="background-color:#ffe0b2">98%</td>
+    </tr>
+  </tbody>
+</table>
 
 The HTML report in the same directory is where a missed line can be opened.

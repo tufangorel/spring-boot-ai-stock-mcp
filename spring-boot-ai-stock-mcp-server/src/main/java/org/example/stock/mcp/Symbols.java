@@ -22,6 +22,7 @@ public final class Symbols {
 		if (ticker.endsWith(".IS")) {
 			ticker = ticker.substring(0, ticker.length() - 3);
 		}
+		QuestionLanguage.reject(ticker);
 		if (!TICKER.matcher(ticker).matches()) {
 			throw new IllegalArgumentException("\"" + symbol + "\" is not a Borsa Istanbul ticker such as ASELS. "
 					+ "Use findSymbol to look up a company by name.");

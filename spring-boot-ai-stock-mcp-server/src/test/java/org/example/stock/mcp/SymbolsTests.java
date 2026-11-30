@@ -25,11 +25,18 @@ class SymbolsTests {
 
 	@ParameterizedTest
 	@NullAndEmptySource
-	@ValueSource(strings = { "A", "Aselsan Elektronik", "ASELS;DROP", "ŞİŞE", "ABCDEFGHIJKLM" })
+	@ValueSource(strings = { "A", "Aselsan Elektronik", "ASELS?", "ASELS;DROP", "ŞİŞE", "ABCDEFGHIJKLM" })
 	void rejectsTextThatIsNotATicker(String symbol) {
 		assertThatIllegalArgumentException().isThrownBy(() -> Symbols.normalize(symbol))
 				.withMessageContaining("is not a Borsa Istanbul ticker")
 				.withMessageContaining("findSymbol");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "ما هو سعر ASELS؟", "价格" })
+	void rejectsASymbolThatIsNotEnglishOrTurkish(String symbol) {
+		assertThatIllegalArgumentException().isThrownBy(() -> Symbols.normalize(symbol))
+				.withMessage(QuestionLanguage.REJECTION);
 	}
 
 }

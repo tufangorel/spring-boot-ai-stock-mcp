@@ -200,6 +200,33 @@ class QuoteServiceTests {
 		verify(tradingView, times(1)).search(anyString(), anyInt());
 	}
 
+	@Test
+	void searchesACompanyName() {
+		given(tradingView.search("aselsan", 5)).willReturn(List.of());
+		given(tradingView.search("turk hava", 5)).willReturn(List.of());
+
+		service.findSymbol("aselsan");
+		service.findSymbol("turk hava");
+
+		verify(tradingView).search("aselsan", 5);
+		verify(tradingView).search("turk hava", 5);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "how is the wheather today ?", "how is the weather today", "ASELS!" })
+	void rejectsAQuestionBeforeSearch(String query) {
+		assertThatIllegalArgumentException().isThrownBy(() -> service.findSymbol(query))
+				.withMessage(SymbolLookup.REJECTION);
+		verifyNoInteractions(tradingView, yahoo);
+	}
+
+	@Test
+	void rejectsAnotherScriptBeforeSearch() {
+		assertThatIllegalArgumentException().isThrownBy(() -> service.findSymbol("ما هو سعر ASELS؟"))
+				.withMessage(QuestionLanguage.REJECTION);
+		verifyNoInteractions(tradingView, yahoo);
+	}
+
 	@ParameterizedTest
 	@NullAndEmptySource
 	@ValueSource(strings = "   ")

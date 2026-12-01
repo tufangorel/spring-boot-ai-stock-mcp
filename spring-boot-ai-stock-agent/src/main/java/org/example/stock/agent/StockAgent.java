@@ -15,6 +15,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.example.stock.agent.StockAnswer.HistorySummary;
 import org.example.stock.agent.StockAnswer.Quote;
 import org.example.stock.agent.StockAnswer.ToolCall;
+import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
 import io.micrometer.tracing.Tracer;
 import org.springframework.ai.chat.client.ChatClient;
@@ -97,6 +98,7 @@ public class StockAgent {
 		if (text.isEmpty()) {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The question must not be blank.");
 		}
+		rememberQuestion(text);
 		if (text.length() > properties.maxQuestionCharacters()) {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The question has " + text.length()
 					+ " characters; the limit is " + properties.maxQuestionCharacters() + ".");
@@ -139,6 +141,22 @@ public class StockAgent {
 			throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "The model returned an empty answer.");
 		}
 		return answer(text, answer.strip(), List.copyOf(records));
+	}
+
+	/** A span attribute, not a metric tag. A missing observation is the direct unit-test path. */
+	private void rememberQuestion(String text) {
+		Observation observation = observations.getCurrentObservation();
+		if (observation != null) {
+			observation.highCardinalityKeyValue("question", cut(text));
+		}
+	}
+
+	private String cut(String text) {
+		int limit = properties.maxQuestionCharacters();
+		if (text.length() <= limit) {
+			return text;
+		}
+		return text.substring(0, limit) + "... (" + (text.length() - limit) + " more characters)";
 	}
 
 	private static StockAnswer outOfScope() {

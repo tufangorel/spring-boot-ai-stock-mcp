@@ -960,7 +960,22 @@ flowchart TD
 
 The agent exports the same way as the MCP server. Spans exist as soon as the application starts. They are sent to Jaeger only when the agent is started with the `otel` profile, which reads [`application-otel.properties`](spring-boot-ai-stock-agent/src/main/resources/application-otel.properties) and posts traces to `http://localhost:4318/v1/traces`. Metrics stay on the Actuator endpoint. Jaeger shows the traces at `http://localhost:16686` under the service name `spring-boot-ai-stock-agent`.
 
-`X-Trace-Id` and `X-Span-Id` on the response are the MVC span for that ask. A value sent by the caller under those names, as a header, a query parameter, or a JSON field, is ignored. An incoming W3C `traceparent` is continued, and the response `X-Trace-Id` is that trace. Each model call and each agent tool call is a child span. The response `X-Span-Id` stays the ask span, while the model and tool log lines use their own child span id. The MCP HTTP call carries `traceparent` for the current span and does not carry `X-Trace-Id`. The server `tools/call` span joins the ask when the server is also started with the `otel` profile. OpenAI and Anthropic do not continue the trace. `X-User-Id` is a span attribute on the ask span. A missing user and HTTP 429 still have that span.
+`X-Trace-Id` and `X-Span-Id` on the response are the MVC span for that ask. A value sent by the caller under those names, as a header, a query parameter, or a JSON field, is ignored. An incoming W3C `traceparent` is continued, and the response `X-Trace-Id` is that trace. Each model call and each agent tool call is a child span. The response `X-Span-Id` stays the ask span, while the model and tool log lines use their own child span id. The MCP HTTP call carries `traceparent` for the current span and does not carry `X-Trace-Id`. The server `tools/call` span joins the ask when the server is also started with the `otel` profile. OpenAI and Anthropic do not continue the trace. `X-User-Id` is a span attribute on the ask span. A missing user and HTTP 429 still have that span. The ask span includes `question` once `StockAgent.ask` runs. A missing user and HTTP 429 do not, because the body is not read.
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant AskSpan as AskSpan
+    participant ModelSpan as ModelSpan
+    participant ToolSpan as ToolSpan
+    participant McpServer as McpServer
+    Client->>AskSpan: POST /api/stocks/ask
+    Note over AskSpan: X-User-Id and question
+    AskSpan->>ModelSpan: agent model call
+    ModelSpan->>ToolSpan: agent tool name
+    ToolSpan->>McpServer: traceparent on POST /mcp
+    McpServer-->>ToolSpan: tools/call
+```
 
 ```mermaid
 flowchart TD
@@ -975,7 +990,7 @@ flowchart TD
 
 This is one ask in Jaeger. `POST /api/stocks/ask` was sent with `X-User-Id: ada` and the question `ASELS fiyati`. No OpenAI API key was set, so the agent returned HTTP 502 and the model call ended with HTTP 401 before any stock tool ran. The trace still shows the path that did run.
 
-Trace `cb6364f866b92f17cb355933b252e47a` lasts 2.7 seconds and has 10 spans across both services. The response headers were `X-Trace-Id: cb6364f866b92f17cb355933b252e47a` and `X-Span-Id: de6b8a339bd22330`. The root span is `http post /api/stocks/ask` on `spring-boot-ai-stock-agent`, with `X-User-Id=ada` and status 502. Under it are three `http post /mcp` spans on `spring-boot-ai-stock-mcp-server` from the MCP session setup, then `spring_ai chat_client`, `agent model call`, and `chat gpt-6.1-sol`, which ends in the 401. There is no `getQuote` span, because the model never chose a tool.
+Trace `b8fac770e6c28a3349e531b31af273b0` lasts 2.6 seconds and has 10 spans across both services. The response headers were `X-Trace-Id: b8fac770e6c28a3349e531b31af273b0` and `X-Span-Id: afce557eee2bd36f`. The root span is `http post /api/stocks/ask` on `spring-boot-ai-stock-agent`, with `question=ASELS fiyati`, `X-User-Id=ada`, and status 502. Under it are three `http post /mcp` spans on `spring-boot-ai-stock-mcp-server` from the MCP session setup, then `spring_ai chat_client`, `agent model call`, and `chat gpt-6.1-sol`, which ends in the 401. There is no `getQuote` span, because the model never chose a tool.
 
 Start the agent with the `otel` profile and the model settings in one command:
 
@@ -1009,15 +1024,15 @@ Response:
 
 ```http
 HTTP/1.1 502
-X-Trace-Id: cb6364f866b92f17cb355933b252e47a
-X-Span-Id: de6b8a339bd22330
+X-Trace-Id: b8fac770e6c28a3349e531b31af273b0
+X-Span-Id: afce557eee2bd36f
 Content-Type: application/json
-Date: Thu, 26 Nov 2026 08:17:15 GMT
+Date: Tue, 01 Dec 2026 08:29:54 GMT
 ```
 
 ```json
 {
-  "timestamp": "2026-11-26T08:17:15.349Z",
+  "timestamp": "2026-12-01T08:29:54.407Z",
   "status": 502,
   "error": "Bad Gateway",
   "message": "The model call failed: 401: You didn't provide an API key. You need to provide your API key in an Authorization header using Bearer auth (i.e. Authorization: Bearer YOUR_KEY), or as the password field (with blank username) if you're accessing the API from your browser and are prompted for a username and password. You can obtain an API key from https://platform.openai.com/account/api-keys.",
@@ -1025,7 +1040,7 @@ Date: Thu, 26 Nov 2026 08:17:15 GMT
 }
 ```
 
-![An ask in the Jaeger UI, with the agent span, the MCP session, and the model call that returned 401](docs/jaeger-agent-ask-trace.png)
+![An ask in the Jaeger UI, with question and X-User-Id on the ask span](docs/jaeger-agent-ask-question.png)
 
 ## Building And Testing
 

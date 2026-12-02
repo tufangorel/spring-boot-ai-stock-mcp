@@ -70,7 +70,8 @@ class RecordingToolCallback implements ToolCallback {
 
 	@Override
 	public String call(String toolInput, ToolContext toolContext) {
-		return record(toolInput, () -> delegate.call(toolInput, toolContext));
+		ToolContext forwarded = ToolOrder.withoutBookkeeping(toolContext);
+		return record(toolInput, () -> delegate.call(toolInput, forwarded));
 	}
 
 	/** The name the MCP server gave the tool; the client may have added a prefix to the definition name. */

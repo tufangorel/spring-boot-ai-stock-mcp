@@ -721,9 +721,20 @@ Nothing sends an alert. These are read by hand, or by a monitoring tool you add 
 
 ## Tool-Choice Eval
 
-The agent does not choose the tool in code. [`StockAgent.ask`](spring-boot-ai-stock-agent/src/main/java/org/example/stock/agent/StockAgent.java) passes through only `findSymbol`, `getQuote`, and `getHistory`, and the model chooses from the system prompt and the tool descriptions.
+[`StockAgent.ask`](spring-boot-ai-stock-agent/src/main/java/org/example/stock/agent/StockAgent.java) passes through only `findSymbol`, `getQuote`, and `getHistory`. A question that already contains a capital ticker such as `ASELS` is offered all three on every model round, so the model may call `getQuote` or `getHistory` without `findSymbol`. A question with no capital ticker is offered only `findSymbol` until that call returns; the next round is then offered `getQuote` and `getHistory` as well. `Microsoft` and `Aselsan` are not capital tickers, and `TL` is the currency word, not a ticker. The model still chooses among the tools it is offered.
 
-`./mvnw verify` does not check that choice. The agent tests use a scripted `ChatModel` that is told which tool to call, and the fake tools describe each tool with only its name. Those tests prove that a recorded tool call is copied into the response and that grounding warnings fire. They do not prove that a real model calls `getQuote` for a price, `getHistory` for a range, or `findSymbol` when the ticker is a company name.
+```mermaid
+flowchart TD
+    Ask["Question in role"] --> Ticker{"Capital ticker such as ASELS"}
+    Ticker -->|yes| All["Offer findSymbol, getQuote, and getHistory"]
+    Ticker -->|no| Lookup["Offer findSymbol only"]
+    Lookup --> Found["findSymbol result is in the conversation"]
+    Found --> Data["Offer getQuote and getHistory"]
+```
+
+`Microsoft fiyatı ne kadar?` has no capital ticker, so the first offered tool is `findSymbol`. The eval already accepts that call.
+
+`./mvnw verify` does not check which of the offered tools the model picks. The agent tests use a scripted `ChatModel` that is told which tool to call, and the fake tools describe each tool with only its name. Those tests prove that a recorded tool call is copied into the response, that grounding warnings fire, and which tools a round is offered. They do not prove that a real model calls `getQuote` for a price, `getHistory` for a range, or `findSymbol` when the ticker is a company name.
 
 The eval asks both configured models the same questions and asserts the recorded tool name and arguments. The defaults are OpenAI `gpt-6.1-sol` and Anthropic `claude-fable-5-2`, both at temperature 0.2. `OPENAI_MODEL` and `ANTHROPIC_MODEL` override the names. Each provider runs only when its API key is set, and both run when both keys are set. The tools are in-test stand-ins with the same names, descriptions, and parameter names as the MCP server, and they return fixed sample JSON. No MCP server, TradingView, or Yahoo call is made. The answer text is not graded, and a passing run does not mean the model will call a tool for every future question.
 
@@ -1075,7 +1086,7 @@ JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw v
       <td><code>spring-boot-ai-stock-agent</code></td>
       <td>Unit tests and the Spring context tests. The <code>eval</code> tag is excluded.</td>
       <td style="background-color:#c8e6c9">100%</td>
-      <td style="background-color:#ffe0b2">98%</td>
+      <td style="background-color:#ffe0b2">98.3%</td>
     </tr>
   </tbody>
 </table>

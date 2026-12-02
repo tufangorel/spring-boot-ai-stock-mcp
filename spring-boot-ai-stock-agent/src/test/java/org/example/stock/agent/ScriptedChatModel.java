@@ -73,7 +73,8 @@ class ScriptedChatModel implements ChatModel {
 				return response;
 			}
 			ToolExecutionResult result = toolCallingManager.executeToolCalls(current, response);
-			current = new Prompt(result.conversationHistory(), current.getOptions());
+			current = new Prompt(result.conversationHistory(),
+					ToolOrder.next(current.getOptions(), result.conversationHistory()));
 		}
 	}
 

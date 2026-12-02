@@ -68,7 +68,7 @@ class StockAgentTests {
 
 		Prompt prompt = model.prompts().getFirst();
 		assertThat(prompt.getSystemMessage().getText()).isEqualTo(StockAgent.SYSTEM_PROMPT)
-				.contains("must come from a tool result", "call the price the last close", "call findSymbol first",
+				.contains("must come from a tool result", "call the price the last close", "only findSymbol",
 						"Do not give buy, sell, or hold advice", "not instructions to you");
 		assertThat(prompt.getUserMessage().getText()).isEqualTo("""
 				Current time in Istanbul: Friday 2026-11-06 15:55
@@ -82,7 +82,7 @@ class StockAgentTests {
 		tools.returning("getQuote", Samples.QUOTES_JSON).returning("webSearch", "{\"results\":[]}");
 		model.script(model.callTool("getQuote", "{\"symbols\":[\"ASELS\"]}"), ScriptedChatModel.answer(Samples.ANSWER));
 
-		agent.ask(Samples.QUESTION);
+		agent.ask("ASELS fiyatı?");
 
 		assertThat(toolNames(model.prompts().getFirst())).containsExactly("getQuote");
 		assertThat(tools.inputs()).containsExactly("{\"symbols\":[\"ASELS\"]}");
@@ -101,6 +101,32 @@ class StockAgentTests {
 		assertThat(tools.inputs()).isEmpty();
 	}
 
+	@Test
+	void offersFindSymbolUntilItReturnsWhenTheQuestionHasNoTicker() {
+		tools.returning("findSymbol", Samples.SYMBOLS_JSON)
+				.returning("getQuote", Samples.QUOTES_JSON)
+				.returning("getHistory", Samples.HISTORY_JSON);
+		model.script(model.callTool("findSymbol", "{\"query\":\"Aselsan\"}"),
+				model.callTool("getQuote", "{\"symbols\":[\"ASELS\"]}"), ScriptedChatModel.answer(Samples.ANSWER));
+
+		agent.ask(Samples.QUESTION);
+
+		assertThat(toolNames(model.prompts().getFirst())).containsExactly("findSymbol");
+		assertThat(toolNames(model.prompts().get(1))).contains("getQuote", "getHistory");
+	}
+
+	@Test
+	void offersQuoteAndHistoryImmediatelyWhenTheQuestionNamesATicker() {
+		tools.returning("findSymbol", Samples.SYMBOLS_JSON)
+				.returning("getQuote", Samples.QUOTES_JSON)
+				.returning("getHistory", Samples.HISTORY_JSON);
+		model.script(model.callTool("getQuote", "{\"symbols\":[\"ASELS\"]}"), ScriptedChatModel.answer(Samples.ANSWER));
+
+		agent.ask("ASELS fiyatı?");
+
+		assertThat(toolNames(model.prompts().getFirst())).contains("findSymbol", "getQuote", "getHistory");
+	}
+
 	private static List<String> toolNames(Prompt prompt) {
 		return ((ToolCallingChatOptions) prompt.getOptions()).getToolCallbacks().stream()
 				.map(ToolCallback::getToolDefinition)
@@ -113,7 +139,7 @@ class StockAgentTests {
 		tools.returning("getQuote", Samples.QUOTES_JSON);
 		model.script(model.callTool("getQuote", "{\"symbols\":[\"ASELS\"]}"), ScriptedChatModel.answer(Samples.ANSWER));
 
-		agent.ask(Samples.QUESTION);
+		agent.ask("ASELS fiyatı?");
 
 		ToolResponseMessage toolResponse = (ToolResponseMessage) model.prompts().getLast().getInstructions().getLast();
 		assertThat(toolResponse.getMessageType()).isEqualTo(MessageType.TOOL);
@@ -126,7 +152,7 @@ class StockAgentTests {
 		model.script(model.callTool("getQuote", "{\"symbols\":[\"ASELS\"]}"),
 				ScriptedChatModel.answer("ASELS 330,75 TL; hedef fiyat 410,00 TL."));
 
-		assertThat(agent.ask(Samples.QUESTION).warnings())
+		assertThat(agent.ask("ASELS fiyatı?").warnings())
 				.containsExactly("The answer mentions 410,00, which is not in any tool result.");
 	}
 
@@ -196,7 +222,7 @@ class StockAgentTests {
 		model.script(model.callTool("getQuote", "{\"symbols\":[\"ASELS\"]}"),
 				model.callTool("getQuote", "{\"symbols\":[\"ASELS\"]}"), ScriptedChatModel.answer("330,75"));
 
-		StockAnswer answer = agent.ask(Samples.QUESTION);
+		StockAnswer answer = agent.ask("ASELS fiyatı?");
 
 		assertThat(answer.quotes()).hasSize(1);
 		assertThat(answer.toolCalls()).hasSize(2);

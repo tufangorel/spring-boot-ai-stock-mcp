@@ -80,6 +80,22 @@ class RecordingToolCallbackTests {
 	}
 
 	@Test
+	void doesNotForwardToolOrderBookkeepingToTheDelegate() {
+		ToolCallback delegate = mock(ToolCallback.class);
+		ToolContext booked = new ToolContext(Map.of("k", "v", ToolOrder.QUESTION, "Aselsan", ToolOrder.ALLOWED, List.of()));
+		given(delegate.getToolDefinition()).willReturn(FakeTools.definition("findSymbol"));
+		given(delegate.call(org.mockito.ArgumentMatchers.eq("{\"query\":\"aselsan\"}"), org.mockito.ArgumentMatchers.argThat(
+				forwarded -> forwarded != null && !forwarded.getContext().containsKey(ToolOrder.QUESTION)
+						&& !forwarded.getContext().containsKey(ToolOrder.ALLOWED)
+						&& "v".equals(forwarded.getContext().get("k"))))).willReturn("{\"matches\":[]}");
+
+		String result = new RecordingToolCallback(delegate, records, jsonMapper, MODEL).call("{\"query\":\"aselsan\"}",
+				booked);
+
+		assertThat(result).isEqualTo("{\"matches\":[]}");
+	}
+
+	@Test
 	void namesMcpToolsByTheirServerNameWithoutTheClientPrefix() {
 		SyncMcpToolCallback delegate = mock(SyncMcpToolCallback.class);
 		given(delegate.getOriginalToolName()).willReturn("getQuote");

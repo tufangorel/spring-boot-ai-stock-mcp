@@ -5,7 +5,7 @@
 	<parent>
 		<groupId>org.springframework.boot</groupId>
 		<artifactId>spring-boot-starter-parent</artifactId>
-		<version>4.1.1</version>
+		<version>4.2.0</version>
 		<relativePath/>
 	</parent>
 	<groupId>org.example</groupId>
@@ -22,11 +22,11 @@
 
 	<properties>
 		<java.version>25</java.version>
-		<spring-ai.version>2.0.1</spring-ai.version>
-		<springdoc.version>3.1.1</springdoc.version>
-		<jacoco.version>0.8.15</jacoco.version>
-		<!-- Must match the swagger-core version used by springdoc; Spring AI brings older swagger-annotations jars -->
-		<swagger-core.version>2.2.55</swagger-core.version>
+		<spring-ai.version>2.1.0</spring-ai.version>
+		<springdoc.version>3.2.1</springdoc.version>
+		<jacoco.version>0.8.16</jacoco.version>
+		<!-- springdoc 3.2 uses swagger-core 3.0.0; Spring AI still brings swagger-annotations 2.2.x -->
+		<swagger-core.version>3.0.0</swagger-core.version>
 	</properties>
 
 	<dependencyManagement>
@@ -45,12 +45,17 @@
 			</dependency>
 			<dependency>
 				<groupId>io.swagger.core.v3</groupId>
-				<artifactId>swagger-annotations-jakarta</artifactId>
+				<artifactId>swagger-annotations</artifactId>
 				<version>${swagger-core.version}</version>
 			</dependency>
 			<dependency>
 				<groupId>io.swagger.core.v3</groupId>
-				<artifactId>swagger-annotations</artifactId>
+				<artifactId>swagger-models</artifactId>
+				<version>${swagger-core.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>io.swagger.core.v3</groupId>
+				<artifactId>swagger-core</artifactId>
 				<version>${swagger-core.version}</version>
 			</dependency>
 		</dependencies>

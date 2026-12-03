@@ -73,13 +73,13 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 **Language and build**
 
 - **Java 25**
-- **Maven** as a multi-module build, run through the Maven Wrapper (`mvnw`, Maven 3.10.0)
-- **Spring Boot 4.1.1** on **Spring Framework 7.0.9**, with embedded **Tomcat 11**
+- **Maven** as a multi-module build, run through the Maven Wrapper (`mvnw`, Maven 3.10.2)
+- **Spring Boot 4.2.0** on **Spring Framework 7.1.0**, with embedded **Tomcat 11.0.27**
 
 **AI and MCP**
 
-- **Spring AI 2.0.1**: `ChatClient` and tool calling in the agent, the MCP server starter (`@McpTool`, Streamable HTTP) in the server, and the MCP client starter in the agent
-- **MCP Java SDK 2.0.0**: the Model Context Protocol implementation that Spring AI uses
+- **Spring AI 2.1.0**: `ChatClient` and tool calling in the agent, the MCP server starter (`@McpTool`, Streamable HTTP) in the server, and the MCP client starter in the agent
+- **MCP Java SDK 2.2.0**: the Model Context Protocol implementation that Spring AI uses
 - **OpenAI** (`gpt-6.1-sol` by default) or **Anthropic Claude** (`claude-fable-5-2` by default) as the chat model, chosen with `AI_PROVIDER`
 - **Cursor** or any other MCP client can use the server directly
 
@@ -87,10 +87,10 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 
 - **Spring MVC** for the agent's REST endpoint and the server's `/mcp` endpoint
 - **RestClient** on the JDK `HttpClient` for the requests to the data providers
-- **Jackson 3** (3.1.5) for JSON
-- **Jakarta Bean Validation** (Hibernate Validator 9.1) for the request body
-- **springdoc-openapi 3.1.1** for the OpenAPI description and Swagger UI of the agent
-- **Bucket4j 8.22.0** (`bucket4j_jdk17-core`) for the per-user limit on `POST /api/stocks/ask`. The version is pinned in the agent pom.
+- **Jackson 3** (3.1.8) for JSON
+- **Jakarta Bean Validation** (Hibernate Validator 9.1.6.Final) for the request body
+- **springdoc-openapi 3.2.1** for the OpenAPI description and Swagger UI of the agent
+- **Bucket4j 8.23.0** (`bucket4j_jdk17-core`) for the per-user limit on `POST /api/stocks/ask`. The version is pinned in the agent pom.
 
 **Market data**
 
@@ -101,16 +101,16 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 **Observability and health**
 
 - **Spring Boot Actuator**: health, liveness, readiness, info and metrics endpoints
-- **Micrometer 1.17.1**: the Observation API and the timers
-- **Micrometer Tracing 1.7.1** with its OpenTelemetry bridge, and **OpenTelemetry 1.62.0** (SDK and OTLP exporter) for the traces from the MCP server and the stock agent. `spring-boot-starter-opentelemetry` is the version Spring Boot brings in.
+- **Micrometer 1.18.0**: the Observation API and the timers
+- **Micrometer Tracing 1.8.0** with its OpenTelemetry bridge, and **OpenTelemetry 1.68.0** (SDK and OTLP exporter) for the traces from the MCP server and the stock agent. `spring-boot-starter-opentelemetry` is the version Spring Boot brings in.
 - **Jaeger 2** (optional, tried with 2.23.0) to view the traces from both applications
 - **Logback** for the log lines, which carry the trace ID
 
 **Testing and quality**
 
-- **JUnit 6** (Jupiter 6.0.3), **AssertJ 3.27** and **Mockito 5**
+- **JUnit 6** (Jupiter 6.1.3), **AssertJ 3.27.7** and **Mockito 5.24.0**
 - **Spring Boot Test**: `MockMvc`, `MockRestServiceServer` and output capture, and Micrometer's `TestObservationRegistry`
-- **JaCoCo 0.8.15** for coverage reports
+- **JaCoCo 0.8.16** for coverage reports
 - **GitHub Actions**: `mvn verify` on JDK 25 (Temurin) for every push and pull request to `main`
 
 The versions of Java, Spring Boot, Spring AI, springdoc-openapi and JaCoCo are set in [`pom.xml`](pom.xml). Bucket4j is pinned in the agent pom. The others are the ones those bring in.
@@ -927,9 +927,9 @@ flowchart TD
 
 Every `POST /api/stocks/ask` must send `X-User-Id`. The caller chooses the value. The same value shares one limit, and two different values each get their own. A missing or blank header is HTTP 400 with the reason `X-User-Id is required.` and does not call the model.
 
-The limit is a local Bucket4j bucket, `bucket4j_jdk17-core` 8.22.0, with 10 tokens per minute (`stocks.ask-permits-per-minute`). The 11th call in that minute is HTTP 429 with the reason `Too many questions. Try again in a minute.` and does not call the model. The bucket refills the full 10 when the minute has elapsed. A blank question and a rejected override still take a token. Health, Swagger, and the MCP server do not. A restart clears the buckets, and a second agent process has its own.
+The limit is a local Bucket4j bucket, `bucket4j_jdk17-core` 8.23.0, with 10 tokens per minute (`stocks.ask-permits-per-minute`). The 11th call in that minute is HTTP 429 with the reason `Too many questions. Try again in a minute.` and does not call the model. The bucket refills the full 10 when the minute has elapsed. A blank question and a rejected override still take a token. Health, Swagger, and the MCP server do not. A restart clears the buckets, and a second agent process has its own.
 
-Bucket4j owns the token count and the refill, so the agent only finds the bucket for an `X-User-Id` and calls `tryConsume(1)`. The artifact `bucket4j_jdk17-core` 8.22.0 is the local bucket. It targets Java 17 and runs on this project's Java 25. The agent builds that bucket itself and adapts the existing `Clock` to Bucket4j `TimeMeter`, so the tests move one clock and the minute moves with it. The HTTP 400 and HTTP 429 reasons stay the sentences this application sets. The core library is used directly for that reason. A Spring Boot starter would register its own filter and its own rejection response.
+Bucket4j owns the token count and the refill, so the agent only finds the bucket for an `X-User-Id` and calls `tryConsume(1)`. The artifact `bucket4j_jdk17-core` 8.23.0 is the local bucket. It targets Java 17 and runs on this project's Java 25. The agent builds that bucket itself and adapts the existing `Clock` to Bucket4j `TimeMeter`, so the tests move one clock and the minute moves with it. The HTTP 400 and HTTP 429 reasons stay the sentences this application sets. The core library is used directly for that reason. A Spring Boot starter would register its own filter and its own rejection response.
 
 The refill is intervally. The bucket waits until the whole minute has elapsed, then adds all 10 tokens at once. The 11th call stays rejected for that whole minute, which is what `Try again in a minute.` tells the caller. Every user gets the same 10 calls for each full minute, and a test moves the clock forward by one minute to see the next call pass. A greedy refill would add about one token every six seconds, so the 11th call could succeed before the minute ended. The interval refill keeps the limit aligned with the full minute.
 

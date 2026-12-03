@@ -9,6 +9,8 @@ import io.micrometer.tracing.otel.bridge.OtelCurrentTraceContext;
 import io.micrometer.tracing.otel.bridge.OtelTracer;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -21,7 +23,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
  * A real tracer for MVC slice tests, which do not start the server observation. The filter opens one span around the
- * ask so the response headers have ids.
+ * ask so the response headers have ids. The SDK tracer records spans only when a processor is registered.
  */
 @TestConfiguration
 class TestAskTracing {
@@ -33,7 +35,9 @@ class TestAskTracing {
 
 	@Bean
 	Tracer tracer() {
-		SdkTracerProvider provider = SdkTracerProvider.builder().build();
+		SdkTracerProvider provider = SdkTracerProvider.builder()
+				.addSpanProcessor(SimpleSpanProcessor.create(InMemorySpanExporter.create()))
+				.build();
 		OpenTelemetrySdk sdk = OpenTelemetrySdk.builder().setTracerProvider(provider).build();
 		return new OtelTracer(sdk.getTracer("test"), new OtelCurrentTraceContext(), event -> {
 		});

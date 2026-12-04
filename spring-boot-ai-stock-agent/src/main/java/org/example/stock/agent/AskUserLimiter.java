@@ -2,15 +2,18 @@ package org.example.stock.agent;
 
 import java.time.Clock;
 import java.time.Duration;
-import java.util.concurrent.ConcurrentHashMap;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Ticker;
 import io.github.bucket4j.Bucket;
 import io.github.bucket4j.TimeMeter;
 import org.springframework.stereotype.Component;
 
 /**
- * One local Bucket4j bucket per {@code X-User-Id}. The existing {@link Clock} is the time source, so a test moves
- * that clock and the minute window moves with it.
+ * One local Bucket4j bucket per {@code X-User-Id}. Caffeine holds the buckets and drops a user who has not called for
+ * one minute. The existing {@link Clock} is the time source for the refill and the expiry, so a test moves that clock
+ * and both move with it.
  */
 @Component
 class AskUserLimiter {
@@ -21,7 +24,9 @@ class AskUserLimiter {
 
 	static final String TOO_MANY = "Too many questions. Try again in a minute.";
 
-	private final ConcurrentHashMap<String, Bucket> buckets = new ConcurrentHashMap<>();
+	private static final Duration MINUTE = Duration.ofMinutes(1);
+
+	private final Cache<String, Bucket> buckets;
 
 	private final Clock clock;
 
@@ -30,16 +35,25 @@ class AskUserLimiter {
 	AskUserLimiter(Clock clock, StockAgentProperties properties) {
 		this.clock = clock;
 		this.permits = properties.askPermitsPerMinute();
+		this.buckets = Caffeine.newBuilder()
+				.expireAfterAccess(MINUTE)
+				.ticker(clockTicker(clock))
+				.build();
 	}
 
 	boolean tryConsume(String userId) {
 		return bucket(userId).tryConsume(1);
 	}
 
+	int cachedUsers() {
+		buckets.cleanUp();
+		return buckets.asMap().size();
+	}
+
 	private Bucket bucket(String userId) {
-		return buckets.computeIfAbsent(userId, id -> Bucket.builder()
+		return buckets.get(userId, id -> Bucket.builder()
 				.withCustomTimePrecision(timeMeter(clock))
-				.addLimit(limit -> limit.capacity(permits).refillIntervally(permits, Duration.ofMinutes(1)))
+				.addLimit(limit -> limit.capacity(permits).refillIntervally(permits, MINUTE))
 				.build());
 	}
 
@@ -55,6 +69,10 @@ class AskUserLimiter {
 				return true;
 			}
 		};
+	}
+
+	private static Ticker clockTicker(Clock clock) {
+		return () -> clock.millis() * 1_000_000L;
 	}
 
 }

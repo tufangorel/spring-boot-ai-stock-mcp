@@ -91,6 +91,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - **Jakarta Bean Validation** (Hibernate Validator 9.1.6.Final) for the request body
 - **springdoc-openapi 3.2.1** for the OpenAPI description and Swagger UI of the agent
 - **Bucket4j 8.23.0** (`bucket4j_jdk17-core`) for the per-user limit on `POST /api/stocks/ask`. The version is pinned in the agent pom.
+- **Caffeine 3.3.1** holds one Bucket4j bucket per `X-User-Id` and drops an idle user after one minute. The version is the one Spring Boot brings in.
 
 **Market data**
 
@@ -933,7 +934,9 @@ Bucket4j owns the token count and the refill, so the agent only finds the bucket
 
 The refill is intervally. The bucket waits until the whole minute has elapsed, then adds all 10 tokens at once. The 11th call stays rejected for that whole minute, which is what `Try again in a minute.` tells the caller. Every user gets the same 10 calls for each full minute, and a test moves the clock forward by one minute to see the next call pass. A greedy refill would add about one token every six seconds, so the 11th call could succeed before the minute ended. The interval refill keeps the limit aligned with the full minute.
 
-The buckets are in memory in this agent process. A map keyed by `X-User-Id` holds one bucket each, and Bucket4j holds the token count inside that bucket. The check is a local map lookup, with no extra process and no network call. A restart drops the counts, which is acceptable for a single agent: the next minute starts from 10 again. A second agent process has its own map, so the two processes do not share a user's 10 calls. A limit that must be the same on every agent process, and that must survive a restart, needs a store outside this JVM. Bucket4j can keep the same user id and the same 10-per-minute rule in Redis, JDBC, or Hazelcast. Those modules are not on the classpath today. Adding one later would replace the in-memory map and leave the header, the HTTP 400, and the HTTP 429 unchanged.
+The buckets are in memory in this agent process. A Caffeine cache keyed by `X-User-Id` holds one bucket each, and Bucket4j holds the token count inside that bucket. The check is a local cache lookup, with no extra process and no network call. An idle user is removed after one minute without a restart. A restart still drops whoever is left, which is acceptable for a single agent: the next minute starts from 10 again. A second agent process has its own cache, so the two processes do not share a user's 10 calls. A limit that must be the same on every agent process, and that must survive a restart, needs a store outside this JVM. Bucket4j can keep the same user id and the same 10-per-minute rule in Redis, JDBC, or Hazelcast. Those modules are not on the classpath today. Adding one later would replace the in-memory cache and leave the header, the HTTP 400, and the HTTP 429 unchanged.
+
+The `ConcurrentHashMap` has no eviction, so each new `X-User-Id` adds an entry that stays until the process stops. That is an unbounded cache: the map grows with every distinct caller for the life of the agent. Caffeine is added to solve that problem. `expireAfterAccess` of one minute removes a user who has not called, on a later ask, while the application keeps running, so the cache holds only recent callers. Bucket4j still owns the token count and the refill. A call that is rejected still counts as access, so the 10-per-minute limit is unchanged. Spring Boot already manages Caffeine, so the agent does not pin another cache library.
 
 The trace id and span id are assigned first, so HTTP 400 and HTTP 429 still return `X-Trace-Id` and `X-Span-Id`. Those ids are not the rate-limit key.
 
@@ -941,7 +944,8 @@ The trace id and span id are assigned first, so HTTP 400 and HTTP 429 still retu
 flowchart TD
     Post["POST /api/stocks/ask"] --> User{"X-User-Id present"}
     User -->|no| Missing["HTTP 400, model not called"]
-    User -->|yes| Bucket["Bucket4j tryConsume 1"]
+    User -->|yes| Cache["Caffeine get bucket, expireAfterAccess 1 minute"]
+    Cache --> Bucket["Bucket4j tryConsume 1"]
     Bucket -->|token available| Agent["StockAgent.ask"]
     Bucket -->|bucket empty| Reject["HTTP 429, model not called"]
 ```
@@ -961,7 +965,8 @@ flowchart TD
     Headers --> Rate["AskUserRateLimitFilter runs second"]
     Rate --> User{"X-User-Id present"}
     User -->|no| Missing["HTTP 400, controller not called"]
-    User -->|yes| Bucket["Bucket4j tryConsume 1"]
+    User -->|yes| Cache["Caffeine get bucket, expireAfterAccess 1 minute"]
+    Cache --> Bucket["Bucket4j tryConsume 1"]
     Bucket -->|bucket empty| Reject["HTTP 429, controller not called"]
     Bucket -->|token available| Controller["StockController.ask receives the JSON body only"]
     Controller --> Agent["StockAgent.ask"]

@@ -23,6 +23,9 @@ class AskUserRateLimitFilter extends OncePerRequestFilter {
 
 	static final String USER_ATTRIBUTE = "X-User-Id";
 
+	/** The request attribute {@link McpTracePropagation} reads to send the same user id to the MCP server. */
+	static final String USER_REQUEST_ATTRIBUTE = AskUserRateLimitFilter.class.getName() + ".user";
+
 	private final AskUserLimiter limiter;
 
 	private final ObservationRegistry observations;
@@ -46,6 +49,7 @@ class AskUserRateLimitFilter extends OncePerRequestFilter {
 			return;
 		}
 		rememberUser(userId);
+		request.setAttribute(USER_REQUEST_ATTRIBUTE, userId);
 		if (!limiter.tryConsume(userId)) {
 			response.sendError(429, AskUserLimiter.TOO_MANY);
 			return;

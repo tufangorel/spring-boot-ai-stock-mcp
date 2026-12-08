@@ -8,6 +8,8 @@ import org.example.stock.mcp.provider.ProviderActivity;
 import org.example.stock.mcp.provider.ProviderRetry;
 import org.example.stock.mcp.provider.TradingViewClient;
 import org.example.stock.mcp.provider.YahooClient;
+import org.springframework.ai.mcp.customizer.McpServerCustomizer;
+import org.springframework.ai.mcp.server.webmvc.transport.WebMvcStreamableServerTransportProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
@@ -30,6 +32,12 @@ public class StockConfig {
 			StockProperties properties) {
 		return new ToolCallObserver(observationRegistry, jsonMapper, properties.recordToolPayloads(),
 				properties.maxPayloadCharacters());
+	}
+
+	/** Each MCP POST puts its {@code X-User-Id} into the context the SDK hands to the tool for that request. */
+	@Bean
+	McpServerCustomizer<WebMvcStreamableServerTransportProvider.Builder> mcpCallerContext() {
+		return builder -> builder.contextExtractor(McpCaller::context);
 	}
 
 	@Bean

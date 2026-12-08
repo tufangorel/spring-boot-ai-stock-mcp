@@ -34,15 +34,19 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willThrow;
+import static org.mockito.Mockito.verify;
 
 /** Starts the server and talks to it the way the agent and Cursor do: as an MCP client over Streamable HTTP. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -65,6 +69,9 @@ class StockToolsMcpTests {
 	@MockitoBean
 	private YahooClient yahoo;
 
+	@MockitoSpyBean
+	private ProviderBudget budget;
+
 	@Autowired
 	private MeterRegistry meterRegistry;
 
@@ -72,10 +79,20 @@ class StockToolsMcpTests {
 
 	@BeforeEach
 	void connect() {
-		client = McpClient.sync(HttpClientStreamableHttpTransport.builder("http://127.0.0.1:" + port).build())
-				.requestTimeout(Duration.ofSeconds(10))
-				.build();
-		client.initialize();
+		client = connect(null);
+	}
+
+	/** A client that sends {@code X-User-Id} on every MCP POST, as Cursor does with a header in its config. */
+	private McpSyncClient connect(String userId) {
+		HttpClientStreamableHttpTransport.Builder transport = HttpClientStreamableHttpTransport
+				.builder("http://127.0.0.1:" + port);
+		if (userId != null) {
+			transport.httpRequestCustomizer((request, method, endpoint, body, context) -> request.header(McpCaller.HEADER,
+					userId));
+		}
+		McpSyncClient connected = McpClient.sync(transport.build()).requestTimeout(Duration.ofSeconds(10)).build();
+		connected.initialize();
+		return connected;
 	}
 
 	@AfterEach
@@ -198,6 +215,48 @@ class StockToolsMcpTests {
 	}
 
 	@Test
+	void keepsTheProviderBudgetForTheXUserIdOfTheMcpPost() {
+		McpSyncClient cursor = connect("cursor");
+		try {
+			cursor.callTool(new CallToolRequest("findSymbol", Map.of("query", "cursor lookup")));
+		}
+		finally {
+			cursor.closeGracefully();
+		}
+		client.callTool(new CallToolRequest("findSymbol", Map.of("query", "anonymous lookup")));
+
+		verify(budget).call(eq("cursor"), any());
+		verify(budget).call(eq(McpCaller.ANONYMOUS), any());
+	}
+
+	@Test
+	void returnsARefusedProviderPermitAsAToolError() {
+		willThrow(new IllegalStateException(ProviderBudget.TOO_MANY)).given(budget).call(eq("flood"), any());
+		McpSyncClient flood = connect("flood");
+		try {
+			CallToolResult result = flood.callTool(new CallToolRequest("findSymbol", Map.of("query", "flooded")));
+
+			assertThat(result.isError()).isTrue();
+			assertThat(text(result)).contains(ProviderBudget.TOO_MANY);
+		}
+		finally {
+			flood.closeGracefully();
+		}
+	}
+
+	@Test
+	void doesNotShowTheTransportContextToTheModel() {
+		List<Tool> tools = client.listTools().tools();
+
+		assertThat(tools).filteredOn(tool -> tool.name().equals("findSymbol"))
+				.singleElement()
+				.satisfies(tool -> assertThat(properties(tool)).containsExactly("query"));
+		assertThat(tools).filteredOn(tool -> tool.name().equals("getHistory"))
+				.singleElement()
+				.satisfies(tool -> assertThat(properties(tool)).containsExactlyInAnyOrder("symbol", "range", "interval"));
+	}
+
+	@Test
 	void reportsItsHealthWithoutDetails() {
 		assertThat(get("/actuator/health"))
 				.isEqualTo(json("{\"status\":\"UP\",\"groups\":[\"liveness\",\"providers\",\"readiness\"]}"));
@@ -226,6 +285,11 @@ class StockToolsMcpTests {
 	private long toolCalls(String tool, String outcome) {
 		Timer timer = meterRegistry.find("mcp.tool.call").tags("gen_ai.tool.name", tool, "outcome", outcome).timer();
 		return timer == null ? 0 : timer.count();
+	}
+
+	@SuppressWarnings("unchecked")
+	private static java.util.Set<String> properties(Tool tool) {
+		return ((Map<String, Object>) tool.inputSchema().get("properties")).keySet();
 	}
 
 	private static String text(CallToolResult result) {

@@ -78,7 +78,8 @@ class StockConfigTests {
 		StockProperties properties = new StockProperties(defaults.cacheTtl(), defaults.connectTimeout(),
 				Duration.ofMillis(300), defaults.tradingViewUrl(), defaults.yahooUrl(), defaults.userAgent(),
 				defaults.yahooDelayMinutes(), defaults.maxSymbols(), defaults.maxMatches(), defaults.maxCandles(),
-				defaults.recordToolPayloads(), defaults.maxPayloadCharacters());
+				defaults.recordToolPayloads(), defaults.maxPayloadCharacters(), defaults.providerPermitsPerMinute(),
+				defaults.providerPermitsPerMinuteTotal(), defaults.providerPermitsInFlight());
 		// Connections are accepted by the operating system, but nothing ever reads the request or answers it.
 		try (ServerSocket silent = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
 			YahooClient client = new YahooClient(StockConfig.restClientBuilder(properties,

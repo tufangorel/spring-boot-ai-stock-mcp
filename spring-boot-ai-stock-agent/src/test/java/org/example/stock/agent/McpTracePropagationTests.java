@@ -8,6 +8,9 @@ import io.micrometer.tracing.TraceContext;
 import io.micrometer.tracing.Tracer;
 import io.modelcontextprotocol.common.McpTransportContext;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -49,6 +52,27 @@ class McpTracePropagationTests {
 		HttpRequest ignored = request("POST",
 				McpTransportContext.create(java.util.Map.of(McpTracePropagation.TRACEPARENT, 16)));
 		assertThat(ignored.headers().firstValue(McpTracePropagation.TRACEPARENT)).isEmpty();
+	}
+
+	@Test
+	void sendsTheAcceptedUserIdOnTheMcpPost() {
+		when(tracer.currentSpan()).thenReturn(Span.NOOP);
+		MockHttpServletRequest ask = new MockHttpServletRequest("POST", "/api/stocks/ask");
+		ask.setAttribute(AskUserRateLimitFilter.USER_REQUEST_ATTRIBUTE, "ada");
+		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(ask));
+		try {
+			McpTransportContext context = propagation.context();
+			HttpRequest request = request("POST", context);
+
+			assertThat(request.headers().firstValue(AskUserLimiter.USER_HEADER)).contains("ada");
+			assertThat(request.headers().firstValue(McpTracePropagation.TRACEPARENT)).isEmpty();
+
+			ask.removeAttribute(AskUserRateLimitFilter.USER_REQUEST_ATTRIBUTE);
+			assertThat(propagation.context()).isSameAs(McpTransportContext.EMPTY);
+		}
+		finally {
+			RequestContextHolder.resetRequestAttributes();
+		}
 	}
 
 	private static HttpRequest request(String method, McpTransportContext context) {

@@ -17,7 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The tool-choice eval shows the model the text in the agent's fixture. This fails the normal build when a tool
- * description changes and the fixture is left behind.
+ * description changes and the fixture is left behind. A parameter without {@link McpToolParam}, such as the transport
+ * context, is filled by the SDK and is not shown to the model.
  */
 class StockToolsDescriptionTests {
 
@@ -41,7 +42,9 @@ class StockToolsDescriptionTests {
 					.findFirst()
 					.orElseThrow();
 			assertThat(tool.path("description").asString()).as(annotation.name()).isEqualTo(annotation.description());
-			Parameter[] parameters = method.getParameters();
+			Parameter[] parameters = List.of(method.getParameters()).stream()
+					.filter(parameter -> parameter.isAnnotationPresent(McpToolParam.class))
+					.toArray(Parameter[]::new);
 			JsonNode fixtureParameters = tool.path("parameters");
 			assertThat(fixtureParameters).as(annotation.name()).hasSize(parameters.length);
 			for (int i = 0; i < parameters.length; i++) {

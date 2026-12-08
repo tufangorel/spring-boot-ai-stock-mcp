@@ -1,10 +1,14 @@
 package org.example.stock.agent;
 
+import java.net.URI;
+import java.net.http.HttpRequest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
+import io.modelcontextprotocol.common.McpTransportContext;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -30,7 +34,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @WebMvcTest(StockController.class)
 @Import({ AskTraceFilter.class, AskUserRateLimitFilter.class, AskUserLimiter.class, AskUserRateLimitTests.ClockConfig.class,
-		TestAskTracing.class })
+		TestAskTracing.class, McpTracePropagation.class })
 class AskUserRateLimitTests {
 
 	private static final AskUserLimiterTests.MutableClock CLOCK = new AskUserLimiterTests.MutableClock(
@@ -41,6 +45,9 @@ class AskUserRateLimitTests {
 
 	@MockitoBean
 	private StockAgent agent;
+
+	@Autowired
+	private McpTracePropagation mcpTracePropagation;
 
 	@Test
 	void missingUserIs400WithTraceHeadersAndDoesNotCallTheAgent() throws Exception {
@@ -100,6 +107,25 @@ class AskUserRateLimitTests {
 				.andExpect(status().isTooManyRequests())
 				.andExpect(status().reason(AskUserLimiter.TOO_MANY))
 				.andExpect(header().exists(AskTraceIds.SPAN_HEADER));
+	}
+
+	@Test
+	void theMcpRequestsOfAnAskCarryTheSameUserId() throws Exception {
+		AtomicReference<McpTransportContext> captured = new AtomicReference<>();
+		given(agent.ask(anyString())).willAnswer(invocation -> {
+			captured.set(mcpTracePropagation.context());
+			return new StockAnswer("330,75 TL", List.of(), List.of(), List.of(), List.of(), StockAnswer.DISCLAIMER);
+		});
+
+		mockMvc.perform(post("/api/stocks/ask").header(AskUserLimiter.USER_HEADER, "forwarded")
+						.contentType(MediaType.APPLICATION_JSON).content("{\"question\":\"ASELS?\"}"))
+				.andExpect(status().isOk());
+
+		URI mcp = URI.create("http://localhost:8081/mcp");
+		HttpRequest.Builder request = HttpRequest.newBuilder(mcp);
+		mcpTracePropagation.customize(request, "POST", mcp, "{}", captured.get());
+		assertThat(request.POST(HttpRequest.BodyPublishers.noBody()).build().headers()
+				.firstValue(AskUserLimiter.USER_HEADER)).contains("forwarded");
 	}
 
 	@Test

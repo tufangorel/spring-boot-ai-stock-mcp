@@ -4,7 +4,7 @@ Ask a question about a Borsa Istanbul stock in plain language, in Turkish or Eng
 
 The project has two Spring Boot applications:
 
-- `**spring-boot-ai-stock-mcp-server**` is an [MCP](https://modelcontextprotocol.io) server. It offers three tools, `findSymbol`, `getQuote` and `getHistory`, over Streamable HTTP. It fetches the data from TradingView and Yahoo Finance. It records every tool call with its arguments and result as a trace span, a log line and a timer, and can send the traces to Jaeger with OpenTelemetry (see [MCP Server Observability](#mcp-server-observability)). It also reports its own health and whether TradingView and Yahoo are answering (see [Health Endpoints Implementation for MCP Stock Server](#health-endpoints-implementation-for-mcp-stock-server)).
+- `**spring-boot-ai-stock-mcp-server**` is an [MCP](https://modelcontextprotocol.io) server. It offers three tools, `findSymbol`, `getQuote` and `getHistory`, over Streamable HTTP. It fetches the data from TradingView and Yahoo Finance. It records every tool call with its arguments and result as a trace span, a log line and a timer, and can send the traces to Jaeger with OpenTelemetry (see [MCP Server Observability](#mcp-server-observability)). It also reports its own health and whether TradingView and Yahoo are answering (see [Health Endpoints Implementation for MCP Stock Server](#health-endpoints-implementation-for-mcp-stock-server)). It limits the provider requests each `X-User-Id`, and all callers together, may cause in a minute (see [MCP Stock Server Rate Limiter](#mcp-stock-server-rate-limiter)).
 - `**spring-boot-ai-stock-agent**` is a REST API. Its endpoint, `POST /api/stocks/ask`, takes a natural-language sentence as input, such as "Aselsan hissesi şu an kaç TL?", and redirects the request to `spring-boot-ai-stock-mcp-server`. It does this through an LLM (OpenAI or Anthropic) and Spring AI's `ChatClient`: the model reads the sentence, decides which of the server's tools to call, and the agent forwards those calls to the server over MCP. The model then writes the answer, and the API returns it together with the tool data as JSON.
 
 ```mermaid
@@ -32,11 +32,13 @@ flowchart LR
         Tools["StockTools"]
         Observer["ToolCallObserver span, log line and timer"]
         Routing["QuoteService cache, retry and fallback"]
+        Budget["ProviderBudget per X-User-Id, process and in-flight limits"]
         Tools --> Observer
         Observer --> Routing
+        Routing -->|cache miss| Budget
     end
-    Routing -->|"search and quotes"| TV["TradingView scanner"]
-    Routing -->|"history and quote fallback"| YF["Yahoo chart"]
+    Budget -->|"search and quotes"| TV["TradingView scanner"]
+    Budget -->|"history and quote fallback"| YF["Yahoo chart"]
     Observer -.->|"OTLP traces with the otel profile"| Jaeger["Jaeger UI port 16686"]
 ```
 
@@ -55,6 +57,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - [Using The MCP Server From Cursor](#using-the-mcp-server-from-cursor)
 - [MCP Server Observability](#mcp-server-observability)
 - [How The MCP Server And Jaeger Connect](#how-the-mcp-server-and-jaeger-connect)
+- [MCP Stock Server Rate Limiter](#mcp-stock-server-rate-limiter)
 - [Health Endpoints Implementation for MCP Stock Server](#health-endpoints-implementation-for-mcp-stock-server)
 - [Checking The Stock Data Providers](#checking-the-stock-data-providers)
 - [Tool-Choice Eval](#tool-choice-eval)
@@ -90,8 +93,8 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - **Jackson 3** (3.1.8) for JSON
 - **Jakarta Bean Validation** (Hibernate Validator 9.1.6.Final) for the request body
 - **springdoc-openapi 3.2.1** for the OpenAPI description and Swagger UI of the agent
-- **Bucket4j 8.23.0** (`bucket4j_jdk17-core`) for the per-user limit on `POST /api/stocks/ask`. The version is pinned in the agent pom.
-- **Caffeine 3.3.1** holds one Bucket4j bucket per `X-User-Id` and drops an idle user after one minute. The version is the one Spring Boot brings in.
+- **Bucket4j 8.23.0** (`bucket4j_jdk17-core`) for the per-user limit on `POST /api/stocks/ask` in the agent and for the provider request limits in the MCP server. The version is pinned in both module poms.
+- **Caffeine 3.3.1** holds one Bucket4j bucket per `X-User-Id` in each application and drops an idle user after one minute. The version is the one Spring Boot brings in.
 
 **Market data**
 
@@ -114,7 +117,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - **JaCoCo 0.8.16** for coverage reports
 - **GitHub Actions**: `mvn verify` on JDK 25 (Temurin) for every push and pull request to `main`
 
-The versions of Java, Spring Boot, Spring AI, springdoc-openapi and JaCoCo are set in [`pom.xml`](pom.xml). Bucket4j is pinned in the agent pom. The others are the ones those bring in.
+The versions of Java, Spring Boot, Spring AI, springdoc-openapi and JaCoCo are set in [`pom.xml`](pom.xml). Bucket4j is pinned in the agent and server poms. The others are the ones those bring in.
 
 ## Why MCP
 
@@ -126,6 +129,7 @@ The tools are named for what the caller wants, not for a provider, so the model 
 - price history comes from Yahoo
 - symbol search, price history and the Yahoo quote fallback are tried once more after a quick temporary failure; TradingView quotes are not, so the Yahoo fallback is not delayed (see [Provider retries](#provider-retries))
 - results are cached for 60 seconds, and every outbound request has a 3-second connect timeout and a 5-second read timeout
+- a request that leaves the server spends a permit of the caller's `X-User-Id` and of the whole process, so no client can flood the providers (see [MCP Stock Server Rate Limiter](#mcp-stock-server-rate-limiter))
 
 ## Tools
 
@@ -271,6 +275,9 @@ java -DAI_PROVIDER=anthropic -DANTHROPIC_API_KEY=sk-ant-... -DANTHROPIC_MODEL=cl
 | `SPRING_PROFILES_ACTIVE` | none | agent and server: `otel` sends traces to Jaeger (see [MCP Server Observability](#mcp-server-observability) and [Stock Agent Observability](#stock-agent-observability)) |
 | `STOCKS_RECORD_TOOL_PAYLOADS` | `true` | server: whether tool arguments and results are recorded |
 | `STOCKS_MAX_PAYLOAD_CHARACTERS` | `4000` | server: where recorded arguments and results are cut |
+| `STOCKS_PROVIDER_PERMITS_PER_MINUTE` | `30` | server: provider requests one `X-User-Id` may cause in a minute |
+| `STOCKS_PROVIDER_PERMITS_PER_MINUTE_TOTAL` | `60` | server: provider requests all callers together may cause in a minute |
+| `STOCKS_PROVIDER_PERMITS_IN_FLIGHT` | `4` | server: provider requests that may run at the same time |
 
 The MCP endpoint has no authentication, so the server listens on `127.0.0.1` only. Set `SERVER_ADDRESS` only if you put authentication in front of it.
 
@@ -486,6 +493,7 @@ Plain integers such as times, dates and the 15-minute delay are not checked.
 - **Delayed data.** Prices from both providers are about 15 minutes behind Borsa Istanbul. Real-time BIST data needs a licensed data vendor.
 - **Unofficial endpoints.** The TradingView scanner and the Yahoo chart API are not documented public APIs and can change or block requests at any time. Use them for personal, low-volume use, and do not redistribute the data.
 - **Stock Data Provider Retry Mechanism Implementation.** Temporary failures of some provider calls are tried once more; see [Stock Data Provider Retry Mechanism Implementation](#stock-data-provider-retry-mechanism-implementation).
+- **Provider request limits.** The MCP server spends at most 30 provider requests a minute for one `X-User-Id` and 60 for all callers together; a refused call is a tool error. See [MCP Stock Server Rate Limiter](#mcp-stock-server-rate-limiter).
 - **Market hours.** Open means weekdays from 10:00 to 18:00 Istanbul time. Public holidays and half days are not modeled, so on those days `marketOpen` can be wrong.
 - **Not investment advice.** The disclaimer is part of every response.
 
@@ -553,13 +561,122 @@ A successful retry is invisible in the tool result: the tool returns the same JS
 {
   "mcpServers": {
     "borsa-istanbul-stocks": {
-      "url": "http://localhost:8081/mcp"
+      "url": "http://localhost:8081/mcp",
+      "headers": {
+        "X-User-Id": "cursor"
+      }
     }
   }
 }
 ```
 
-Start the server, open this folder in Cursor, and turn the server on under Cursor Settings, MCP. Cursor's agent can then call `findSymbol`, `getQuote` and `getHistory` directly.
+Start the server, open this folder in Cursor, and turn the server on under Cursor Settings, MCP. Cursor's agent can then call `findSymbol`, `getQuote` and `getHistory` directly. The `X-User-Id` header gives Cursor its own provider budget (see [MCP Stock Server Rate Limiter](#mcp-stock-server-rate-limiter)).
+
+Claude Code connects the same way, with its own label:
+
+```bash
+claude mcp add --transport http borsa-istanbul-stocks http://localhost:8081/mcp --header "X-User-Id: claude"
+```
+
+### Calling A Tool Without An MCP Client
+
+The server can be tried on its own, without the agent, Cursor or an API key. Start only the server:
+
+```bash
+java -jar spring-boot-ai-stock-mcp-server/target/spring-boot-ai-stock-mcp-server-0.0.1-SNAPSHOT.jar
+```
+
+An MCP client does three things over Streamable HTTP, and the requests below do the same:
+
+1. `initialize` opens a session. The `Mcp-Session-Id` response header names it.
+2. `notifications/initialized` with that header finishes the setup. The server answers HTTP 202 with no body.
+3. `tools/call` with the same header calls a tool. The answer is a `text/event-stream` with one `data:` line that holds the JSON-RPC result.
+
+Every request sends `Accept: application/json, text/event-stream`. `X-User-Id: cursor` selects the caller's provider budget (see [MCP Stock Server Rate Limiter](#mcp-stock-server-rate-limiter)).
+
+With curl:
+
+```bash
+MCP=http://localhost:8081/mcp
+
+SESSION=$(curl -s -D - -o /dev/null "$MCP" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "X-User-Id: cursor" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}' \
+  | grep -i '^mcp-session-id:' | cut -d' ' -f2 | tr -d '\r')
+
+curl -s -o /dev/null -w "%{http_code}\n" "$MCP" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Mcp-Session-Id: $SESSION" \
+  -H "X-User-Id: cursor" \
+  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+curl -s "$MCP" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Mcp-Session-Id: $SESSION" \
+  -H "X-User-Id: cursor" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"findSymbol","arguments":{"query":"aselsan"}}}'
+
+curl -s "$MCP" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Mcp-Session-Id: $SESSION" \
+  -H "X-User-Id: cursor" \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"getQuote","arguments":{"symbols":["ASELS"]}}}'
+```
+
+The `notifications/initialized` request prints `202`. The two tool calls print one event each:
+
+```text
+id:1fc712da-f7f2-4076-91c5-7fdc561783df
+event:message
+data: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"query\":\"aselsan\",\"matches\":[{\"symbol\":\"ASELS\",\"name\":\"Aselsan Elektronik Sanayi ve Ticaret A.S. Class B\",\"exchange\":\"BIST\"}]}"}],"isError":false}}
+
+id:1fc712da-f7f2-4076-91c5-7fdc561783df
+event:message
+data: {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\"quotes\":[{\"symbol\":\"ASELS\",\"name\":\"Aselsan Elektronik Sanayi ve Ticaret A.S. Class B\",\"price\":334.75,\"currency\":\"TRY\",\"change\":1.0,\"changePercent\":0.3,\"open\":334.5,\"dayHigh\":335.25,\"dayLow\":332.75,\"volume\":1372602,\"asOf\":\"2026-12-08T10:21:13+03:00\",\"delayMinutes\":15,\"source\":\"TradingView\",\"marketOpen\":true}],\"notFound\":[]}"}],"isError":false}}
+```
+
+With PowerShell, which works in Windows PowerShell 5.1 and PowerShell 7:
+
+```powershell
+$mcp = "http://localhost:8081/mcp"
+$headers = @{ "Accept" = "application/json, text/event-stream"; "X-User-Id" = "cursor" }
+
+function Invoke-Mcp($body) {
+    Invoke-WebRequest $mcp -Method Post -ContentType "application/json" -Headers $headers -Body $body -UseBasicParsing
+}
+
+function Read-ToolResult($response) {
+    $data = ($response.Content -split "`n" | Where-Object { $_ -like "data:*" }) -replace '^data:\s*', ''
+    ($data | ConvertFrom-Json).result
+}
+
+$init = Invoke-Mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"powershell","version":"1"}}}'
+$headers["Mcp-Session-Id"] = @($init.Headers["Mcp-Session-Id"])[0]
+(Invoke-Mcp '{"jsonrpc":"2.0","method":"notifications/initialized"}').StatusCode
+
+$result = Read-ToolResult (Invoke-Mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"findSymbol","arguments":{"query":"aselsan"}}}')
+$result.isError
+$result.content[0].text
+
+$result = Read-ToolResult (Invoke-Mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"getQuote","arguments":{"symbols":["ASELS"]}}}')
+$result.isError
+$result.content[0].text
+```
+
+```text
+202
+False
+{"query":"aselsan","matches":[{"symbol":"ASELS","name":"Aselsan Elektronik Sanayi ve Ticaret A.S. Class B","exchange":"BIST"}]}
+False
+{"quotes":[{"symbol":"ASELS","name":"Aselsan Elektronik Sanayi ve Ticaret A.S. Class B","price":334.75,"currency":"TRY","change":1.0,"changePercent":0.3,"open":334.5,"dayHigh":335.25,"dayLow":332.75,"volume":1372602,"asOf":"2026-12-08T10:21:13+03:00","delayMinutes":15,"source":"TradingView","marketOpen":true}],"notFound":[]}
+```
+
+`isError` is `false`, and the text is the tool's JSON. These values were recorded on 2026-12-08 while the market was open. Prices change with every call and are about 15 minutes delayed. `@(...)[0]` reads the session header in both PowerShell versions, because PowerShell 7 returns header values as an array.
 
 ## MCP Server Observability
 
@@ -605,6 +722,168 @@ When the profile is on, the server logs `The following 1 profile is active: "ote
 
 The server has no Jaeger-specific code or dependency. It creates the spans with Spring Boot's OpenTelemetry starter and, when the `otel` profile is on, sends them in batches over OTLP/HTTP, the standard OpenTelemetry protocol, to `http://localhost:4318/v1/traces`. Jaeger listens for OTLP on port 4318 and shows what it receives in its UI on port 16686, under the service name taken from `spring.application.name`. The connection goes one way, from the server to Jaeger, and a batch is sent every 5 seconds, so a trace appears a few seconds after the tool call. Any other backend that accepts OTLP can take Jaeger's place.
 
+### MCP Stock Server Rate Limiter
+
+The agent limits each user to 10 asks a minute, but a client such as Cursor or Claude Code calls `/mcp` directly and never passes through the agent. The MCP server therefore limits the requests it sends to TradingView and Yahoo, so that a flood of tool calls cannot get this machine's address blocked by those providers.
+
+```mermaid
+flowchart LR
+    Caller -->|"POST /api/stocks/ask X-User-Id ada"| AskFilter
+    AskFilter --> McpTrace
+    McpTrace -->|"POST /mcp X-User-Id ada"| Caller
+    Cursor -->|"POST /mcp X-User-Id cursor"| Caller
+    Caller["McpCaller puts X-User-Id in the transport context"] --> Tools["StockTools and QuoteService"]
+    Tools -->|"cache miss"| Budget["ProviderBudget"]
+    Budget -->|"permits granted"| Providers["TradingView or Yahoo"]
+```
+
+The budget is kept per `X-User-Id` header on the MCP POST. `AskUserRateLimitFilter` accepts the user id of an ask, and `McpTracePropagation` sends that same value on each MCP POST beside `traceparent`, so an ask from `ada` spends `ada`'s budget. It is a header, not part of the tool arguments. [`.cursor/mcp.json`](.cursor/mcp.json) sends `X-User-Id: cursor`, and the Claude Code command above sends `X-User-Id: claude`, so those two are separate budgets. A client that sends no header, or a blank one, uses the shared key `anonymous`. `Mcp-Session-Id` and the `clientInfo.name` a client reports at initialization are not the key. The header is a label the caller chooses, not a login.
+
+There is no servlet filter on the server. `StockConfig` gives the WebMvc transport `McpCaller` as its context extractor, which reads the header of each HTTP request into the MCP transport context. The SDK hands that context to the tool for that request. `StockTools` passes the caller to `QuoteService`, and `ProviderBudget` holds the limits.
+
+Only a request that is about to leave the server is counted:
+
+- `findSymbol`: one for the TradingView search
+- `getQuote`: one for the TradingView batch of the tickers that are not cached, plus one for each Yahoo fallback
+- `getHistory`: one for the Yahoo history request
+
+A cache hit, a question or another language rejected by the tool, and a bad ticker, range or interval spend nothing. The 60-second caches still answer first, so a repeated question inside that minute is free. Two identical requests that miss the cache at the same moment can each call the provider. The in-flight limit bounds how many of those run at once.
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `stocks.provider-permits-per-minute` | `30` | Provider requests one `X-User-Id` may cause in a minute |
+| `stocks.provider-permits-per-minute-total` | `60` | Provider requests every caller together may cause in a minute, so a rotating header is still stopped |
+| `stocks.provider-permits-in-flight` | `4` | Provider requests that may run at the same time |
+
+A request first takes an in-flight permit without waiting, then a permit from its caller's minute, then a permit from the process-wide minute. If a later step refuses, the permits already taken are given back and the provider is not called. The in-flight permit is a `Semaphore` permit held only around the provider call, including its one retry, and is released when the call ends or fails. Each minute refills in full when it has elapsed, using the application clock. Bucket4j 8.23.0 (`bucket4j_jdk17-core`), the same version as the agent, keeps the two minute counts. A Caffeine cache holds one bucket per caller and drops a caller that has caused no provider request for one minute, so a stream of new header values does not grow the map for the life of the process.
+
+A refusal is a tool error, not HTTP 429, so the model or the client reads the sentence and can tell the user:
+
+- `Too many data requests. Try again in a minute.` when the caller's minute or the process-wide minute is used up
+- `Too many data requests are in progress. Try again shortly.` when `stocks.provider-permits-in-flight` provider requests, four by default, are already running
+
+The server log line of a refused call is `outcome=error` with `error=IllegalStateException` and that sentence, and the `mcp.tool.call` timer counts it with `outcome=error`.
+
+The limits are in memory in this server process. A restart starts every minute again.
+
+#### Sample Run Of The Rate Limiter
+
+This run uses the server alone, without the agent. To see a refusal after a few calls, start it with 2 provider requests per caller and 3 in total, in place of 30 and 60:
+
+```bash
+java -jar spring-boot-ai-stock-mcp-server/target/spring-boot-ai-stock-mcp-server-0.0.1-SNAPSHOT.jar --stocks.provider-permits-per-minute=2 --stocks.provider-permits-per-minute-total=3
+```
+
+The calls share one MCP session and change only the `X-User-Id` header, which shows that the session is not the key. The setup is the same as in [Calling A Tool Without An MCP Client](#calling-a-tool-without-an-mcp-client). Each new search is a real TradingView request, so this run sends four.
+
+With curl:
+
+```bash
+MCP=http://localhost:8081/mcp
+
+SESSION=$(curl -s -D - -o /dev/null "$MCP" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}' \
+  | grep -i '^mcp-session-id:' | cut -d' ' -f2 | tr -d '\r')
+
+curl -s -o /dev/null "$MCP" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "Mcp-Session-Id: $SESSION" \
+  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+
+# $1 is the X-User-Id, or empty for no header. $2 is the query.
+find_symbol() {
+  curl -s "$MCP" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "Mcp-Session-Id: $SESSION" \
+    ${1:+-H "X-User-Id: $1"} \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"findSymbol\",\"arguments\":{\"query\":\"$2\"}}}" \
+    | grep '^data:'
+}
+
+find_symbol cursor "aselsan"
+find_symbol cursor "aselsan"
+find_symbol cursor "garanti"
+find_symbol cursor "turk hava"
+find_symbol claude "akbank"
+find_symbol "" "koc holding"
+find_symbol claude "aselsan"
+```
+
+A refused call is an ordinary JSON-RPC result with `isError: true`, not an HTTP error:
+
+```text
+data: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"Too many data requests. Try again in a minute.\r\nToo many data requests. Try again in a minute."}],"isError":true}}
+```
+
+Spring AI's tool error text repeats the sentence on a second line. The PowerShell version below prints only the first line.
+
+With PowerShell, which works in Windows PowerShell 5.1 and PowerShell 7:
+
+```powershell
+$mcp = "http://localhost:8081/mcp"
+$headers = @{ "Accept" = "application/json, text/event-stream" }
+
+function Invoke-Mcp($body, $user) {
+    $request = $headers.Clone()
+    if ($user) { $request["X-User-Id"] = $user }
+    Invoke-WebRequest $mcp -Method Post -ContentType "application/json" -Headers $request -Body $body -UseBasicParsing
+}
+
+function Find-Symbol($user, $query) {
+    $body = '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"findSymbol","arguments":{"query":"' + $query + '"}}}'
+    $data = ((Invoke-Mcp $body $user).Content -split "`n" | Where-Object { $_ -like "data:*" }) -replace '^data:\s*', ''
+    $result = ($data | ConvertFrom-Json).result
+    "{0,-8} {1,-12} isError={2} {3}" -f $user, $query, $result.isError, ($result.content[0].text -split "`r?`n")[0]
+}
+
+$init = Invoke-Mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"powershell","version":"1"}}}'
+$headers["Mcp-Session-Id"] = @($init.Headers["Mcp-Session-Id"])[0]
+Invoke-Mcp '{"jsonrpc":"2.0","method":"notifications/initialized"}' | Out-Null
+
+Find-Symbol "cursor" "aselsan"
+Find-Symbol "cursor" "aselsan"
+Find-Symbol "cursor" "garanti"
+Find-Symbol "cursor" "turk hava"
+Find-Symbol "claude" "akbank"
+Find-Symbol $null "koc holding"
+Find-Symbol "claude" "aselsan"
+```
+
+```text
+cursor   aselsan      isError=False {"query":"aselsan","matches":[{"symbol":"ASELS","name":"Aselsan Elektronik Sanayi ve Ticaret A.S. Class B","exchange":"BIST"}]}
+cursor   aselsan      isError=False {"query":"aselsan","matches":[{"symbol":"ASELS","name":"Aselsan Elektronik Sanayi ve Ticaret A.S. Class B","exchange":"BIST"}]}
+cursor   garanti      isError=False {"query":"garanti","matches":[{"symbol":"GARAN","name":"Turkiye Garanti Bankasi Anonim Sirketi","exchange":"BIST"},{"symbol":"GARFA","name":"Garanti Faktoring A.S.","exchange":"BIST"},{"symbol":"GRNYO","name":"Garanti Yatirim Ortakligi A.S.","exchange":"BIST"}]}
+cursor   turk hava    isError=True Too many data requests. Try again in a minute.
+claude   akbank       isError=False {"query":"akbank","matches":[{"symbol":"AKBNK","name":"Akbank T.A.S.","exchange":"BIST"}]}
+         koc holding  isError=True Too many data requests. Try again in a minute.
+claude   aselsan      isError=False {"query":"aselsan","matches":[{"symbol":"ASELS","name":"Aselsan Elektronik Sanayi ve Ticaret A.S. Class B","exchange":"BIST"}]}
+```
+
+| # | `X-User-Id` | Query | Result | Why |
+|---|-------------|-------|--------|-----|
+| 1 | `cursor` | `aselsan` | ASELS | First of `cursor`'s 2, first of 3 in total |
+| 2 | `cursor` | `aselsan` | ASELS | Cache hit, nothing spent |
+| 3 | `cursor` | `garanti` | GARAN, GARFA, GRNYO | Second of `cursor`'s 2, second of 3 in total |
+| 4 | `cursor` | `turk hava` | Too many data requests | `cursor`'s minute is used up |
+| 5 | `claude` | `akbank` | AKBNK | `claude` has its own 2; third of 3 in total |
+| 6 | none, so `anonymous` | `koc holding` | Too many data requests | `anonymous` has permits, but the process-wide minute is used up |
+| 7 | `claude` | `aselsan` | ASELS | Cache hit, so it is answered with both minutes used up |
+
+The server log shows the same order. A refused call is `outcome=error` with the limiter's sentence:
+
+```text
+MCP tool call findSymbol outcome=success durationMs=259 arguments={"query":"garanti"} result={"query":"garanti","matches":[...]}
+MCP tool call findSymbol outcome=error durationMs=1 arguments={"query":"turk hava"} error=IllegalStateException: "Too many data requests. Try again in a minute."
+MCP tool call findSymbol outcome=success durationMs=200 arguments={"query":"akbank"} result={"query":"akbank","matches":[{"symbol":"AKBNK","name":"Akbank T.A.S.","exchange":"BIST"}]}
+MCP tool call findSymbol outcome=error durationMs=0 arguments={"query":"koc holding"} error=IllegalStateException: "Too many data requests. Try again in a minute."
+```
+
+Within one minute both minutes refill, and the refused queries succeed. A caller's minute counts from its first provider request, and the process-wide minute counts from the server start.
+
 ### Viewing The Traces In Jaeger
 
 [Jaeger](https://www.jaegertracing.io) is a single program that receives the traces and shows them in a browser. It needs no Docker.
@@ -626,7 +905,7 @@ This is a `findSymbol` call in Jaeger. The `POST /mcp` request is the first span
 
 Things to know:
 
-- A trace starts at the server. The agent sends no trace context, so each tool call is a trace of its own and is not joined to the question that caused it.
+- A tool call from Cursor or another MCP client starts its trace at the server. A tool call from the agent carries `traceparent`, so it joins the trace of the ask when the agent also runs with the `otel` profile (see [Stock Agent Observability](#stock-agent-observability)).
 - Other MCP messages, such as `initialize` and `tools/list`, appear as `http post /mcp` traces with a single span and no body.
 - Only traces are exported. Metrics stay on the Actuator endpoint and logs on the console.
 - To send the traces to another OpenTelemetry collector, set `MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT` to its OTLP/HTTP traces address.
@@ -714,7 +993,7 @@ Things to know:
 
 For example, `?tag=client.name:query1.finance.yahoo.com&tag=outcome:UNKNOWN` counts the Yahoo requests that got no response.
 
-**Failed tool calls.** `http://localhost:8081/actuator/metrics/mcp.tool.call?tag=outcome:error` counts the tool calls that failed. Its `error` tag tells the causes apart: `IllegalStateException` is a provider that did not respond, and `IllegalArgumentException` is invalid input, such as an unknown range. In Jaeger, enter `outcome=error` in the Attributes field of the search form to list the traces of the failed tool calls.
+**Failed tool calls.** `http://localhost:8081/actuator/metrics/mcp.tool.call?tag=outcome:error` counts the tool calls that failed. Its `error` tag tells the causes apart: `IllegalStateException` is a provider that did not respond or a request refused by the [rate limiter](#mcp-stock-server-rate-limiter), and `IllegalArgumentException` is invalid input, such as an unknown range. In Jaeger, enter `outcome=error` in the Attributes field of the search form to list the traces of the failed tool calls.
 
 Both timer addresses answer 404 until something with the tags you ask for has happened, so 404 there means none so far.
 
@@ -913,7 +1192,7 @@ flowchart TD
 
 Every `POST /api/stocks/ask` requires `X-User-Id` and receives one trace id and one span id before the question is checked. The trace id names that ask. The span id names the ask span. Both are returned on the response as `X-Trace-Id` and `X-Span-Id`, including HTTP 400 and HTTP 502. A value sent by the caller under those names is ignored, and the response has no `X-Request-Id`.
 
-The trace id is 32 lowercase hex characters and the span id is 16. They are drawn with `SecureRandom`. The same pair is written on each `Agent model call` line and each `Agent MCP tool call` line for that ask. A rejected call, such as a question with no stock cue, still returns both headers and writes neither line. The ids are not sent to the model API or to the MCP server.
+The trace id is 32 lowercase hex characters and the span id is 16. They are the ids of the ask's span (see [Stock Agent Observability](#stock-agent-observability)). The same trace id is written on each `Agent model call` line and each `Agent MCP tool call` line for that ask. A rejected call, such as a question with no stock cue, still returns both headers and writes neither line. The ids are not sent to the model API. The MCP server receives the trace id only inside `traceparent`, never as `X-Trace-Id`.
 
 ```mermaid
 flowchart TD
@@ -954,7 +1233,7 @@ Two servlet filters run before `StockController` for this endpoint, and only for
 
 `AskTraceFilter` draws one trace id and one span id, writes `X-Trace-Id` and `X-Span-Id` on the response, and then calls the next filter. It clears the ids after the rest of the call finishes. A caller-supplied value for either header is ignored.
 
-`AskUserRateLimitFilter` then reads `X-User-Id` from the request. The header is not a parameter of `StockController.ask`, and the filter does not copy it onto the request body or into `StockAgent`. A missing or blank header is HTTP 400 with the reason `X-User-Id is required.` The filter returns without calling the controller, so no token is taken. When the header is present, `tryConsume(1)` runs. An empty bucket is HTTP 429 with the reason `Too many questions. Try again in a minute.` and the controller is not called. A successful consume calls the filter chain.
+`AskUserRateLimitFilter` then reads `X-User-Id` from the request. The header is not a parameter of `StockController.ask`, and the filter does not copy it onto the request body or into `StockAgent`. It stores the accepted value as a request attribute, which `McpTracePropagation` reads to send the same `X-User-Id` on each MCP POST, so the MCP server spends that user's provider budget (see [MCP Stock Server Rate Limiter](#mcp-stock-server-rate-limiter)). A missing or blank header is HTTP 400 with the reason `X-User-Id is required.` The filter returns without calling the controller, so no token is taken. When the header is present, `tryConsume(1)` runs. An empty bucket is HTTP 429 with the reason `Too many questions. Try again in a minute.` and the controller is not called. A successful consume calls the filter chain.
 
 Only that last path reaches `StockController.ask`. The method receives the JSON body alone, the `question` field, and passes that string to `StockAgent.ask`. Because the trace filter already set the response headers, the HTTP 400 and HTTP 429 responses from the rate-limit filter still carry `X-Trace-Id` and `X-Span-Id`.
 
@@ -976,7 +1255,7 @@ flowchart TD
 
 The agent exports the same way as the MCP server. Spans exist as soon as the application starts. They are sent to Jaeger only when the agent is started with the `otel` profile, which reads [`application-otel.properties`](spring-boot-ai-stock-agent/src/main/resources/application-otel.properties) and posts traces to `http://localhost:4318/v1/traces`. Metrics stay on the Actuator endpoint. Jaeger shows the traces at `http://localhost:16686` under the service name `spring-boot-ai-stock-agent`.
 
-`X-Trace-Id` and `X-Span-Id` on the response are the MVC span for that ask. A value sent by the caller under those names, as a header, a query parameter, or a JSON field, is ignored. An incoming W3C `traceparent` is continued, and the response `X-Trace-Id` is that trace. Each model call and each agent tool call is a child span. The response `X-Span-Id` stays the ask span, while the model and tool log lines use their own child span id. The MCP HTTP call carries `traceparent` for the current span and does not carry `X-Trace-Id`. The server `tools/call` span joins the ask when the server is also started with the `otel` profile. OpenAI and Anthropic do not continue the trace. `X-User-Id` is a span attribute on the ask span. A missing user and HTTP 429 still have that span. The ask span includes `question` once `StockAgent.ask` runs. A missing user and HTTP 429 do not, because the body is not read.
+`X-Trace-Id` and `X-Span-Id` on the response are the MVC span for that ask. A value sent by the caller under those names, as a header, a query parameter, or a JSON field, is ignored. An incoming W3C `traceparent` is continued, and the response `X-Trace-Id` is that trace. Each model call and each agent tool call is a child span. The response `X-Span-Id` stays the ask span, while the model and tool log lines use their own child span id. The MCP HTTP call carries `traceparent` for the current span and the ask's `X-User-Id`, and does not carry `X-Trace-Id`. The server `tools/call` span joins the ask when the server is also started with the `otel` profile. OpenAI and Anthropic do not continue the trace. `X-User-Id` is a span attribute on the ask span. A missing user and HTTP 429 still have that span. The ask span includes `question` once `StockAgent.ask` runs. A missing user and HTTP 429 do not, because the body is not read.
 
 ```mermaid
 sequenceDiagram
@@ -989,7 +1268,7 @@ sequenceDiagram
     Note over AskSpan: X-User-Id and question
     AskSpan->>ModelSpan: agent model call
     ModelSpan->>ToolSpan: agent tool name
-    ToolSpan->>McpServer: traceparent on POST /mcp
+    ToolSpan->>McpServer: traceparent and X-User-Id on POST /mcp
     McpServer-->>ToolSpan: tools/call
 ```
 
@@ -1066,7 +1345,7 @@ Date: Tue, 01 Dec 2026 08:29:54 GMT
 
 The tests make no network calls:
 
-- **Server:** provider responses recorded from the live endpoints are replayed with `MockRestServiceServer`. The tests cover the mapping, the Yahoo fallback, the one provider retry, the cache, ticker normalization and market hours. An MCP test starts the server on a random port, connects with an MCP client, lists the tools and calls them. It also pins down the result format Spring AI's MCP client gives the agent, checks that each tool call is recorded as a timer and as a log line with its trace ID, and reads the health addresses. Further tests cover how provider requests are recorded for the `providers` health group, the tags of the `http.client.requests` timer, and the read timeout, against a local port that never answers.
+- **Server:** provider responses recorded from the live endpoints are replayed with `MockRestServiceServer`. The tests cover the mapping, the Yahoo fallback, the one provider retry, the cache, the provider request limits, ticker normalization and market hours. An MCP test starts the server on a random port, connects with an MCP client, lists the tools and calls them. It also checks that the `X-User-Id` header selects the caller's budget and that a refused permit is a tool error, pins down the result format Spring AI's MCP client gives the agent, checks that each tool call is recorded as a timer and as a log line with its trace ID, and reads the health addresses. Further tests cover how provider requests are recorded for the `providers` health group, the tags of the `http.client.requests` timer, and the read timeout, against a local port that never answers.
 - **Agent:** a scripted `ChatModel` asks for tool calls and then answers, and fake tools stand in for the MCP server. The tests cover the structured response, the grounding warnings, the 400, 429 and 502 responses and both model providers. Whether a real model chooses the right tool is a separate check, described in [Tool-Choice Eval](#tool-choice-eval), and `./mvnw verify` does not run it.
 
 JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw verify` runs the unit tests and the Spring or MCP tests in one pass, so each module has one coverage result. The `eval` tag is not included. These are the totals from that run:
@@ -1084,7 +1363,7 @@ JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw v
     <tr>
       <td><code>spring-boot-ai-stock-mcp-server</code></td>
       <td>Unit tests and the MCP client test</td>
-      <td style="background-color:#ffe0b2">99.5%</td>
+      <td style="background-color:#ffe0b2">99.6%</td>
       <td style="background-color:#ffe0b2">99.5%</td>
     </tr>
     <tr>

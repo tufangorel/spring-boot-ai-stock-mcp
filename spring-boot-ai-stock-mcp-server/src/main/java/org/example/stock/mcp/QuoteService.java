@@ -26,7 +26,8 @@ import org.springframework.web.client.RestClientException;
  * Chooses the provider for each request so that the tools, and the model behind them, never have to. Quotes and
  * symbol search come from TradingView, with Yahoo as the quote fallback; history comes from Yahoo. Search, history
  * and the Yahoo quote fallback are tried once more after a quick temporary failure; TradingView quotes are not,
- * so that the Yahoo fallback is not delayed.
+ * so that the Yahoo fallback is not delayed. Every request that leaves the server goes through {@link ProviderBudget}
+ * for the caller that asked; a cached answer or a rejected argument spends nothing.
  */
 @Service
 public class QuoteService {
@@ -52,6 +53,8 @@ public class QuoteService {
 
 	private final ProviderRetry providerRetry;
 
+	private final ProviderBudget budget;
+
 	private final MarketClock marketClock;
 
 	private final StockProperties properties;
@@ -63,10 +66,11 @@ public class QuoteService {
 	private final TtlCache<String, History> histories;
 
 	public QuoteService(TradingViewClient tradingView, YahooClient yahoo, ProviderRetry providerRetry,
-			MarketClock marketClock, StockProperties properties, Clock clock) {
+			ProviderBudget budget, MarketClock marketClock, StockProperties properties, Clock clock) {
 		this.tradingView = tradingView;
 		this.yahoo = yahoo;
 		this.providerRetry = providerRetry;
+		this.budget = budget;
 		this.marketClock = marketClock;
 		this.properties = properties;
 		this.quotes = new TtlCache<>(clock, properties.cacheTtl());
@@ -74,7 +78,7 @@ public class QuoteService {
 		this.histories = new TtlCache<>(clock, properties.cacheTtl());
 	}
 
-	public SymbolMatches findSymbol(String query) {
+	public SymbolMatches findSymbol(String caller, String query) {
 		String text = query == null ? "" : query.trim();
 		if (text.isEmpty() || text.length() > 100) {
 			throw new IllegalArgumentException("Give a company name or ticker of 1 to 100 characters.");
@@ -88,8 +92,8 @@ public class QuoteService {
 		}
 		SymbolMatches matches;
 		try {
-			matches = new SymbolMatches(text, providerRetry.execute("TradingView search",
-					() -> tradingView.search(text, properties.maxMatches())));
+			matches = new SymbolMatches(text, budget.call(caller, () -> providerRetry.execute("TradingView search",
+					() -> tradingView.search(text, properties.maxMatches()))));
 		}
 		catch (RestClientException ex) {
 			throw unavailable("Symbol search is unavailable", ex);
@@ -98,7 +102,7 @@ public class QuoteService {
 		return matches;
 	}
 
-	public Quotes quotes(List<String> symbols) {
+	public Quotes quotes(String caller, List<String> symbols) {
 		Set<String> tickers = new LinkedHashSet<>();
 		for (String symbol : symbols == null ? List.<String>of() : symbols) {
 			tickers.add(Symbols.normalize(symbol));
@@ -112,7 +116,7 @@ public class QuoteService {
 			quotes.get(ticker).ifPresentOrElse(quote -> found.put(ticker, quote), () -> missing.add(ticker));
 		}
 		if (!missing.isEmpty()) {
-			fetch(missing).forEach((ticker, quote) -> {
+			fetch(caller, missing).forEach((ticker, quote) -> {
 				quotes.put(ticker, quote);
 				found.put(ticker, quote);
 			});
@@ -130,7 +134,7 @@ public class QuoteService {
 		return new Quotes(ordered, notFound);
 	}
 
-	public History history(String symbol, String range, String interval) {
+	public History history(String caller, String symbol, String range, String interval) {
 		String ticker = Symbols.normalize(symbol);
 		List<String> allowed = INTERVALS.get(range);
 		if (allowed == null) {
@@ -149,8 +153,8 @@ public class QuoteService {
 		}
 		History history;
 		try {
-			history = providerRetry.execute("Yahoo history",
-					() -> yahoo.history(ticker, range, chosen, properties.maxCandles()))
+			history = budget.call(caller, () -> providerRetry.execute("Yahoo history",
+					() -> yahoo.history(ticker, range, chosen, properties.maxCandles())))
 					.orElseThrow(() -> new IllegalArgumentException("No Borsa Istanbul stock has the ticker " + ticker
 							+ ". Use findSymbol to look it up by company name."));
 		}
@@ -161,12 +165,12 @@ public class QuoteService {
 		return history;
 	}
 
-	private Map<String, Quote> fetch(List<String> tickers) {
+	private Map<String, Quote> fetch(String caller, List<String> tickers) {
 		boolean marketOpen = marketClock.isOpen();
 		Map<String, Quote> fetched = new LinkedHashMap<>();
 		RestClientException tradingViewFailure = null;
 		try {
-			for (Quote quote : tradingView.quotes(tickers, marketOpen)) {
+			for (Quote quote : budget.call(caller, () -> tradingView.quotes(tickers, marketOpen))) {
 				fetched.put(quote.symbol(), quote);
 			}
 		}
@@ -179,7 +183,7 @@ public class QuoteService {
 				continue;
 			}
 			try {
-				providerRetry.execute("Yahoo quote", () -> yahoo.quote(ticker, marketOpen))
+				budget.call(caller, () -> providerRetry.execute("Yahoo quote", () -> yahoo.quote(ticker, marketOpen)))
 						.ifPresent(quote -> fetched.put(ticker, quote));
 			}
 			catch (RestClientException ex) {

@@ -4,6 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import io.modelcontextprotocol.common.McpTransportContext;
 import org.example.stock.mcp.StockData.History;
 import org.example.stock.mcp.StockData.Quotes;
 import org.example.stock.mcp.StockData.SymbolMatches;
@@ -15,7 +16,8 @@ import org.springframework.stereotype.Component;
 /**
  * The MCP tools. They describe what the caller wants, not which provider answers it; {@link QuoteService} picks the
  * provider. An exception thrown here reaches the MCP client as a tool error carrying its message. Every call is
- * recorded by {@link ToolCallObserver}.
+ * recorded by {@link ToolCallObserver}. The {@link McpTransportContext} parameter is filled by the SDK, not by the
+ * caller, and carries the {@link McpCaller} label of the HTTP request.
  */
 @Component
 public class StockTools {
@@ -37,8 +39,11 @@ public class StockTools {
 			annotations = @McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
 					openWorldHint = true))
 	public SymbolMatches findSymbol(
-			@McpToolParam(description = "Company name or ticker to search for", required = true) String query) {
-		return toolCalls.observe("findSymbol", arguments("query", query), () -> quoteService.findSymbol(query));
+			@McpToolParam(description = "Company name or ticker to search for", required = true) String query,
+			McpTransportContext context) {
+		String caller = McpCaller.of(context);
+		return toolCalls.observe("findSymbol", arguments("query", query),
+				() -> quoteService.findSymbol(caller, query));
 	}
 
 	@McpTool(name = "getQuote", title = "Get delayed stock quotes",
@@ -49,8 +54,10 @@ public class StockTools {
 			annotations = @McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
 					openWorldHint = true))
 	public Quotes getQuote(@McpToolParam(description = "Tickers, for example [\"ASELS\", \"THYAO\"]",
-			required = true) List<String> symbols) {
-		return toolCalls.observe("getQuote", arguments("symbols", symbols), () -> quoteService.quotes(symbols));
+			required = true) List<String> symbols, McpTransportContext context) {
+		String caller = McpCaller.of(context);
+		return toolCalls.observe("getQuote", arguments("symbols", symbols),
+				() -> quoteService.quotes(caller, symbols));
 	}
 
 	@McpTool(name = "getHistory", title = "Get price history",
@@ -64,9 +71,11 @@ public class StockTools {
 	public History getHistory(@McpToolParam(description = "Ticker, for example ASELS", required = true) String symbol,
 			@McpToolParam(description = "One of 1d, 5d, 1mo, 3mo, 6mo, 1y, 5y", required = true) String range,
 			@McpToolParam(description = "Candle size; leave empty for the default of the range",
-					required = false) String interval) {
+					required = false) String interval,
+			McpTransportContext context) {
+		String caller = McpCaller.of(context);
 		return toolCalls.observe("getHistory", arguments("symbol", symbol, "range", range, "interval", interval),
-				() -> quoteService.history(symbol, range, interval));
+				() -> quoteService.history(caller, symbol, range, interval));
 	}
 
 	/** Pairs of name and value, in the order given. A plain map so that a missing argument can be recorded as null. */

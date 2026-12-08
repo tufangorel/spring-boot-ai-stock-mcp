@@ -58,15 +58,18 @@ class QuoteServiceTests {
 			.predicate(ProviderRetry::isRetryable)
 			.build()));
 
-	private final QuoteService service = new QuoteService(tradingView, yahoo, providerRetry, new MarketClock(clock),
-			StockProperties.defaults(), clock);
+	private static final String ADA = "ada";
+
+	private final QuoteService service = new QuoteService(tradingView, yahoo, providerRetry,
+			new ProviderBudget(clock, StockProperties.defaults()), new MarketClock(clock), StockProperties.defaults(),
+			clock);
 
 	@Test
 	void takesQuotesFromTradingViewInTheRequestedOrder() {
 		given(tradingView.quotes(List.of("THYAO", "ASELS"), true))
 				.willReturn(List.of(quote("ASELS", "TradingView"), quote("THYAO", "TradingView")));
 
-		Quotes quotes = service.quotes(List.of("thyao", "BIST:ASELS", "ASELS.IS"));
+		Quotes quotes = service.quotes(ADA, List.of("thyao", "BIST:ASELS", "ASELS.IS"));
 
 		assertThat(quotes.quotes()).extracting(Quote::symbol).containsExactly("THYAO", "ASELS");
 		assertThat(quotes.notFound()).isEmpty();
@@ -79,7 +82,7 @@ class QuoteServiceTests {
 		given(yahoo.quote("NEWCO", true)).willReturn(Optional.of(quote("NEWCO", "Yahoo Finance")));
 		given(yahoo.quote("NOPE1", true)).willReturn(Optional.empty());
 
-		Quotes quotes = service.quotes(List.of("ASELS", "NEWCO", "NOPE1"));
+		Quotes quotes = service.quotes(ADA, List.of("ASELS", "NEWCO", "NOPE1"));
 
 		assertThat(quotes.quotes()).extracting(Quote::source).containsExactly("TradingView", "Yahoo Finance");
 		assertThat(quotes.notFound()).containsExactly("NOPE1");
@@ -91,7 +94,7 @@ class QuoteServiceTests {
 		given(tradingView.quotes(anyList(), anyBoolean())).willThrow(timeout("TradingView timed out"));
 		given(yahoo.quote("ASELS", true)).willReturn(Optional.of(quote("ASELS", "Yahoo Finance")));
 
-		assertThat(service.quotes(List.of("ASELS")).quotes()).extracting(Quote::source)
+		assertThat(service.quotes(ADA, List.of("ASELS")).quotes()).extracting(Quote::source)
 				.containsExactly("Yahoo Finance");
 		verify(tradingView, times(1)).quotes(anyList(), anyBoolean());
 	}
@@ -101,7 +104,7 @@ class QuoteServiceTests {
 		given(tradingView.quotes(anyList(), anyBoolean())).willReturn(List.of());
 		given(yahoo.quote("NOPE1", true)).willThrow(timeout("Yahoo timed out"));
 
-		assertThat(service.quotes(List.of("NOPE1")).notFound()).containsExactly("NOPE1");
+		assertThat(service.quotes(ADA, List.of("NOPE1")).notFound()).containsExactly("NOPE1");
 		verify(yahoo, times(1)).quote("NOPE1", true);
 	}
 
@@ -110,7 +113,7 @@ class QuoteServiceTests {
 		given(tradingView.quotes(anyList(), anyBoolean())).willThrow(timeout("TradingView timed out"));
 		given(yahoo.quote("ASELS", true)).willThrow(timeout("Yahoo timed out"));
 
-		assertThatIllegalStateException().isThrownBy(() -> service.quotes(List.of("ASELS")))
+		assertThatIllegalStateException().isThrownBy(() -> service.quotes(ADA, List.of("ASELS")))
 				.withMessage("Quotes are unavailable because the data provider did not respond. Try again in a minute.");
 		verify(yahoo, times(1)).quote("ASELS", true);
 	}
@@ -121,7 +124,7 @@ class QuoteServiceTests {
 				.willThrow(HttpServerErrorException.create(HttpStatus.SERVICE_UNAVAILABLE, "down", null, null, null));
 		given(yahoo.quote("ASELS", true)).willReturn(Optional.of(quote("ASELS", "Yahoo Finance")));
 
-		assertThat(service.quotes(List.of("ASELS")).quotes()).extracting(Quote::source)
+		assertThat(service.quotes(ADA, List.of("ASELS")).quotes()).extracting(Quote::source)
 				.containsExactly("Yahoo Finance");
 		verify(tradingView, times(1)).quotes(anyList(), anyBoolean());
 		verify(yahoo, times(1)).quote("ASELS", true);
@@ -134,7 +137,7 @@ class QuoteServiceTests {
 				.willThrow(HttpServerErrorException.create(HttpStatus.BAD_GATEWAY, "blip", null, null, null))
 				.willReturn(Optional.of(quote("NEWCO", "Yahoo Finance")));
 
-		assertThat(service.quotes(List.of("NEWCO")).quotes()).extracting(Quote::symbol).containsExactly("NEWCO");
+		assertThat(service.quotes(ADA, List.of("NEWCO")).quotes()).extracting(Quote::symbol).containsExactly("NEWCO");
 		verify(yahoo, times(2)).quote("NEWCO", true);
 	}
 
@@ -143,7 +146,7 @@ class QuoteServiceTests {
 		clock.advance(Duration.ofHours(5));
 		given(tradingView.quotes(List.of("ASELS"), false)).willReturn(List.of(quote("ASELS", "TradingView")));
 
-		assertThat(service.quotes(List.of("ASELS")).quotes()).hasSize(1);
+		assertThat(service.quotes(ADA, List.of("ASELS")).quotes()).hasSize(1);
 		verify(tradingView).quotes(List.of("ASELS"), false);
 	}
 
@@ -151,13 +154,13 @@ class QuoteServiceTests {
 	void reusesQuotesUntilTheyExpire() {
 		given(tradingView.quotes(anyList(), anyBoolean())).willReturn(List.of(quote("ASELS", "TradingView")));
 
-		service.quotes(List.of("ASELS"));
+		service.quotes(ADA, List.of("ASELS"));
 		clock.advance(Duration.ofSeconds(59));
-		service.quotes(List.of("asels"));
+		service.quotes(ADA, List.of("asels"));
 		verify(tradingView, times(1)).quotes(anyList(), anyBoolean());
 
 		clock.advance(Duration.ofSeconds(1));
-		service.quotes(List.of("ASELS"));
+		service.quotes(ADA, List.of("ASELS"));
 		verify(tradingView, times(2)).quotes(anyList(), anyBoolean());
 	}
 
@@ -166,8 +169,8 @@ class QuoteServiceTests {
 		given(tradingView.quotes(List.of("ASELS"), true)).willReturn(List.of(quote("ASELS", "TradingView")));
 		given(tradingView.quotes(List.of("THYAO"), true)).willReturn(List.of(quote("THYAO", "TradingView")));
 
-		service.quotes(List.of("ASELS"));
-		Quotes quotes = service.quotes(List.of("ASELS", "THYAO"));
+		service.quotes(ADA, List.of("ASELS"));
+		Quotes quotes = service.quotes(ADA, List.of("ASELS", "THYAO"));
 
 		assertThat(quotes.quotes()).extracting(Quote::symbol).containsExactly("ASELS", "THYAO");
 		verify(tradingView).quotes(List.of("THYAO"), true);
@@ -180,11 +183,11 @@ class QuoteServiceTests {
 			eleven.add("AB" + i);
 		}
 
-		assertThatIllegalArgumentException().isThrownBy(() -> service.quotes(List.of()))
+		assertThatIllegalArgumentException().isThrownBy(() -> service.quotes(ADA, List.of()))
 				.withMessage("Ask for 1 to 10 tickers at a time.");
-		assertThatIllegalArgumentException().isThrownBy(() -> service.quotes(null));
-		assertThatIllegalArgumentException().isThrownBy(() -> service.quotes(eleven));
-		assertThatIllegalArgumentException().isThrownBy(() -> service.quotes(List.of("not a ticker")))
+		assertThatIllegalArgumentException().isThrownBy(() -> service.quotes(ADA, null));
+		assertThatIllegalArgumentException().isThrownBy(() -> service.quotes(ADA, eleven));
+		assertThatIllegalArgumentException().isThrownBy(() -> service.quotes(ADA, List.of("not a ticker")))
 				.withMessageContaining("findSymbol");
 		verifyNoInteractions(tradingView, yahoo);
 	}
@@ -193,8 +196,8 @@ class QuoteServiceTests {
 	void findsSymbolsAndCachesTheSearch() {
 		given(tradingView.search("Aselsan", 5)).willReturn(List.of(new SymbolMatch("ASELS", "Aselsan", "BIST")));
 
-		SymbolMatches matches = service.findSymbol(" Aselsan ");
-		service.findSymbol("aselsan");
+		SymbolMatches matches = service.findSymbol(ADA, " Aselsan ");
+		service.findSymbol(ADA, "aselsan");
 
 		assertThat(matches).isEqualTo(new SymbolMatches("Aselsan", List.of(new SymbolMatch("ASELS", "Aselsan", "BIST"))));
 		verify(tradingView, times(1)).search(anyString(), anyInt());
@@ -205,8 +208,8 @@ class QuoteServiceTests {
 		given(tradingView.search("aselsan", 5)).willReturn(List.of());
 		given(tradingView.search("turk hava", 5)).willReturn(List.of());
 
-		service.findSymbol("aselsan");
-		service.findSymbol("turk hava");
+		service.findSymbol(ADA, "aselsan");
+		service.findSymbol(ADA, "turk hava");
 
 		verify(tradingView).search("aselsan", 5);
 		verify(tradingView).search("turk hava", 5);
@@ -215,14 +218,14 @@ class QuoteServiceTests {
 	@ParameterizedTest
 	@ValueSource(strings = { "how is the wheather today ?", "how is the weather today", "ASELS!" })
 	void rejectsAQuestionBeforeSearch(String query) {
-		assertThatIllegalArgumentException().isThrownBy(() -> service.findSymbol(query))
+		assertThatIllegalArgumentException().isThrownBy(() -> service.findSymbol(ADA, query))
 				.withMessage(SymbolLookup.REJECTION);
 		verifyNoInteractions(tradingView, yahoo);
 	}
 
 	@Test
 	void rejectsAnotherScriptBeforeSearch() {
-		assertThatIllegalArgumentException().isThrownBy(() -> service.findSymbol("ما هو سعر ASELS؟"))
+		assertThatIllegalArgumentException().isThrownBy(() -> service.findSymbol(ADA, "ما هو سعر ASELS؟"))
 				.withMessage(QuestionLanguage.REJECTION);
 		verifyNoInteractions(tradingView, yahoo);
 	}
@@ -231,20 +234,20 @@ class QuoteServiceTests {
 	@NullAndEmptySource
 	@ValueSource(strings = "   ")
 	void rejectsAnEmptySearch(String query) {
-		assertThatIllegalArgumentException().isThrownBy(() -> service.findSymbol(query))
+		assertThatIllegalArgumentException().isThrownBy(() -> service.findSymbol(ADA, query))
 				.withMessage("Give a company name or ticker of 1 to 100 characters.");
 	}
 
 	@Test
 	void rejectsALongSearch() {
-		assertThatIllegalArgumentException().isThrownBy(() -> service.findSymbol("a".repeat(101)));
+		assertThatIllegalArgumentException().isThrownBy(() -> service.findSymbol(ADA, "a".repeat(101)));
 	}
 
 	@Test
 	void reportsSearchFailures() {
 		given(tradingView.search("aselsan", 5)).willThrow(timeout("TradingView timed out"));
 
-		assertThatIllegalStateException().isThrownBy(() -> service.findSymbol("aselsan"))
+		assertThatIllegalStateException().isThrownBy(() -> service.findSymbol(ADA, "aselsan"))
 				.withMessageStartingWith("Symbol search is unavailable");
 		verify(tradingView, times(1)).search("aselsan", 5);
 	}
@@ -255,7 +258,7 @@ class QuoteServiceTests {
 				.willThrow(HttpServerErrorException.create(HttpStatus.SERVICE_UNAVAILABLE, "down", null, null, null))
 				.willReturn(List.of(new SymbolMatch("ASELS", "Aselsan", "BIST")));
 
-		assertThat(service.findSymbol("aselsan").matches()).extracting(SymbolMatch::symbol).containsExactly("ASELS");
+		assertThat(service.findSymbol(ADA, "aselsan").matches()).extracting(SymbolMatch::symbol).containsExactly("ASELS");
 		verify(tradingView, times(2)).search("aselsan", 5);
 	}
 
@@ -265,7 +268,7 @@ class QuoteServiceTests {
 				.willThrow(new ResourceAccessException("refused", new ConnectException("Connection refused")))
 				.willReturn(List.of(new SymbolMatch("ASELS", "Aselsan", "BIST")));
 
-		assertThat(service.findSymbol("aselsan").matches()).hasSize(1);
+		assertThat(service.findSymbol(ADA, "aselsan").matches()).hasSize(1);
 		verify(tradingView, times(2)).search("aselsan", 5);
 	}
 
@@ -275,8 +278,8 @@ class QuoteServiceTests {
 		History history = history(range, interval);
 		given(yahoo.history("ASELS", range, interval, 120)).willReturn(Optional.of(history));
 
-		assertThat(service.history("asels", range, null)).isSameAs(history);
-		assertThat(service.history("ASELS", range, " ")).isSameAs(history);
+		assertThat(service.history(ADA, "asels", range, null)).isSameAs(history);
+		assertThat(service.history(ADA, "ASELS", range, " ")).isSameAs(history);
 		verify(yahoo, times(1)).history("ASELS", range, interval, 120);
 	}
 
@@ -285,14 +288,14 @@ class QuoteServiceTests {
 		History history = history("1y", "1d");
 		given(yahoo.history("ASELS", "1y", "1d", 120)).willReturn(Optional.of(history));
 
-		assertThat(service.history("ASELS", "1y", " 1d ")).isSameAs(history);
+		assertThat(service.history(ADA, "ASELS", "1y", " 1d ")).isSameAs(history);
 	}
 
 	@Test
 	void rejectsUnsupportedRangesAndIntervals() {
-		assertThatIllegalArgumentException().isThrownBy(() -> service.history("ASELS", "2d", null))
+		assertThatIllegalArgumentException().isThrownBy(() -> service.history(ADA, "ASELS", "2d", null))
 				.withMessage("Range \"2d\" is not supported. Use one of 1d, 5d, 1mo, 3mo, 6mo, 1y, 5y.");
-		assertThatIllegalArgumentException().isThrownBy(() -> service.history("ASELS", "5y", "1m"))
+		assertThatIllegalArgumentException().isThrownBy(() -> service.history(ADA, "ASELS", "5y", "1m"))
 				.withMessage("Interval \"1m\" does not fit range 5y. Use one of 1mo, 1wk.");
 		verifyNoInteractions(yahoo);
 	}
@@ -302,9 +305,9 @@ class QuoteServiceTests {
 		given(yahoo.history("NOPE1", "1d", "5m", 120)).willReturn(Optional.empty());
 		given(yahoo.history("ASELS", "1d", "5m", 120)).willThrow(timeout("Yahoo timed out"));
 
-		assertThatIllegalArgumentException().isThrownBy(() -> service.history("NOPE1", "1d", null))
+		assertThatIllegalArgumentException().isThrownBy(() -> service.history(ADA, "NOPE1", "1d", null))
 				.withMessageContaining("No Borsa Istanbul stock has the ticker NOPE1");
-		assertThatIllegalStateException().isThrownBy(() -> service.history("ASELS", "1d", null))
+		assertThatIllegalStateException().isThrownBy(() -> service.history(ADA, "ASELS", "1d", null))
 				.withMessageStartingWith("Price history is unavailable");
 		verify(yahoo, times(1)).history("ASELS", "1d", "5m", 120);
 	}
@@ -316,7 +319,7 @@ class QuoteServiceTests {
 				.willThrow(HttpServerErrorException.create(HttpStatus.BAD_GATEWAY, "blip", null, null, null))
 				.willReturn(Optional.of(history));
 
-		assertThat(service.history("ASELS", "5d", "1d")).isSameAs(history);
+		assertThat(service.history(ADA, "ASELS", "5d", "1d")).isSameAs(history);
 		verify(yahoo, times(2)).history("ASELS", "5d", "1d", 120);
 	}
 
@@ -327,8 +330,45 @@ class QuoteServiceTests {
 				.willThrow(new ResourceAccessException("refused", new ConnectException("Connection refused")))
 				.willReturn(Optional.of(history));
 
-		assertThat(service.history("ASELS", "1d", null)).isSameAs(history);
+		assertThat(service.history(ADA, "ASELS", "1d", null)).isSameAs(history);
 		verify(yahoo, times(2)).history("ASELS", "1d", "5m", 120);
+	}
+
+	@Test
+	void spendsAProviderPermitOnlyWhenTheCacheCannotAnswer() {
+		QuoteService limited = limited(1);
+		given(tradingView.search("aselsan", 5)).willReturn(List.of(new SymbolMatch("ASELS", "Aselsan", "BIST")));
+
+		limited.findSymbol(ADA, "aselsan");
+		limited.findSymbol(ADA, "Aselsan");
+		assertThatIllegalArgumentException().isThrownBy(() -> limited.findSymbol(ADA, "how is ASELS today"));
+		assertThatIllegalArgumentException().isThrownBy(() -> limited.history(ADA, "ASELS", "2d", null));
+		assertThatIllegalArgumentException().isThrownBy(() -> limited.quotes(ADA, List.of("not a ticker")));
+
+		assertThatIllegalStateException().isThrownBy(() -> limited.findSymbol(ADA, "turk hava"))
+				.withMessage(ProviderBudget.TOO_MANY);
+		verify(tradingView, times(1)).search(anyString(), anyInt());
+		assertThat(limited.findSymbol("cursor", "aselsan").matches()).hasSize(1);
+	}
+
+	@Test
+	void spendsOnePermitForTheTradingViewBatchAndOneForEachYahooFallback() {
+		QuoteService limited = limited(3);
+		given(tradingView.quotes(List.of("ASELS", "NEWCO", "NEWCB"), true))
+				.willReturn(List.of(quote("ASELS", "TradingView")));
+		given(yahoo.quote(anyString(), anyBoolean())).willReturn(Optional.empty());
+
+		assertThat(limited.quotes(ADA, List.of("ASELS", "NEWCO", "NEWCB")).notFound()).containsExactly("NEWCO", "NEWCB");
+
+		assertThatIllegalStateException().isThrownBy(() -> limited.history(ADA, "ASELS", "1d", null))
+				.withMessage(ProviderBudget.TOO_MANY);
+		verify(yahoo, never()).history(anyString(), anyString(), anyString(), anyInt());
+	}
+
+	private QuoteService limited(int permitsPerCaller) {
+		StockProperties properties = ProviderBudgetTests.permits(permitsPerCaller, 60, 4);
+		return new QuoteService(tradingView, yahoo, providerRetry, new ProviderBudget(clock, properties),
+				new MarketClock(clock), properties, clock);
 	}
 
 	private static ResourceAccessException timeout(String message) {

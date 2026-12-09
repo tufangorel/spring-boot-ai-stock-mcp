@@ -147,7 +147,7 @@ class AskUserRateLimitTests {
 
 		@Bean
 		StockAgentProperties stockAgentProperties() {
-			return new StockAgentProperties(500, 10);
+			return new StockAgentProperties(500, 10, Duration.ofSeconds(60));
 		}
 
 	}

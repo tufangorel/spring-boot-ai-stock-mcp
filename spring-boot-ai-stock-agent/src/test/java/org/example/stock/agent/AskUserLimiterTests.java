@@ -16,7 +16,7 @@ class AskUserLimiterTests {
 	@Test
 	void givesEachUserTenCallsUntilTheMinuteElapses() {
 		MutableClock clock = new MutableClock(Instant.parse("2026-11-23T09:00:00Z"));
-		AskUserLimiter limiter = new AskUserLimiter(clock, new StockAgentProperties(500, 10));
+		AskUserLimiter limiter = new AskUserLimiter(clock, new StockAgentProperties(500, 10, Duration.ofSeconds(60)));
 
 		for (int call = 0; call < 10; call++) {
 			assertThat(limiter.tryConsume("ada")).isTrue();
@@ -32,7 +32,7 @@ class AskUserLimiterTests {
 	@Test
 	void anIdleUserIsRemovedAfterOneMinute() {
 		MutableClock clock = new MutableClock(Instant.parse("2026-11-23T09:00:00Z"));
-		AskUserLimiter limiter = new AskUserLimiter(clock, new StockAgentProperties(500, 10));
+		AskUserLimiter limiter = new AskUserLimiter(clock, new StockAgentProperties(500, 10, Duration.ofSeconds(60)));
 
 		assertThat(limiter.tryConsume("ada")).isTrue();
 		clock.plus(Duration.ofMinutes(1));
@@ -44,7 +44,7 @@ class AskUserLimiterTests {
 	@Test
 	void aRejectedCallKeepsTheUserForTheRestOfTheMinute() {
 		MutableClock clock = new MutableClock(Instant.parse("2026-11-23T09:00:00Z"));
-		AskUserLimiter limiter = new AskUserLimiter(clock, new StockAgentProperties(500, 10));
+		AskUserLimiter limiter = new AskUserLimiter(clock, new StockAgentProperties(500, 10, Duration.ofSeconds(60)));
 
 		for (int call = 0; call < 10; call++) {
 			assertThat(limiter.tryConsume("ada")).isTrue();

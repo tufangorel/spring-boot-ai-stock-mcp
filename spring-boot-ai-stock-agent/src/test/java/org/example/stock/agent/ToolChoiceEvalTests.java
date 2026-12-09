@@ -213,7 +213,7 @@ class ToolChoiceEvalTests {
 
 	private static StockAgent agent(ChatModel model, String label) {
 		return new StockAgent(ChatClient.builder(model), new EvalTools(), JsonMapper.builder().build(), CLOCK,
-				new StockAgentProperties(500, 10), new SelectedChatModel(label), ObservationRegistry.NOOP, Tracer.NOOP);
+				new StockAgentProperties(500, 10, Duration.ofSeconds(60)), new SelectedChatModel(label), ObservationRegistry.NOOP, Tracer.NOOP);
 	}
 
 	private static String model(String variable, String defaultModel) {

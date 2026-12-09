@@ -4,6 +4,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import java.time.Clock;
+import java.time.Duration;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -98,7 +99,7 @@ class StockControllerTests {
 
 		@Bean
 		StockAgentProperties stockAgentProperties() {
-			return new StockAgentProperties(500, 10);
+			return new StockAgentProperties(500, 10, Duration.ofSeconds(60));
 		}
 
 	}

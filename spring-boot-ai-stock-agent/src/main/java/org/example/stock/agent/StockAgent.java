@@ -1,6 +1,7 @@
 package org.example.stock.agent;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -19,6 +20,9 @@ import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
 import io.micrometer.tracing.Tracer;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.model.tool.ToolCallLimitExceededException;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.http.HttpStatus;
@@ -40,6 +44,8 @@ public class StockAgent {
 	static final String OUT_OF_SCOPE = "I can only answer questions about stocks listed on Borsa Istanbul.";
 
 	static final String MISSING_TOOLS = "The stock MCP server did not provide findSymbol, getQuote, or getHistory.";
+
+	static final String TOOL_LIMIT = "The model asked for too many tool calls: ";
 
 	private static final Set<String> ALLOWED_TOOLS = Set.of("findSymbol", "getQuote", "getHistory");
 
@@ -126,19 +132,25 @@ public class StockAgent {
 		if (callbacks.isEmpty()) {
 			throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, MISSING_TOOLS);
 		}
-		String answer;
+		Instant deadline = clock.instant().plus(properties.askDeadline());
+		ChatResponse response;
 		try {
-			answer = chatClient.prompt()
+			response = chatClient.prompt()
 					.user(userMessage(text))
 					.toolCallbacks(callbacks)
-					.advisors(new ToolOrderAdvisor(text, callbacks))
+					.advisors(new ToolOrderAdvisor(text, callbacks), new AskDeadlineAdvisor(deadline, clock))
 					.call()
-					.content();
+					.chatResponse();
+		}
+		catch (AskDeadlineExceededException ex) {
+			throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "The question took longer than "
+					+ properties.askDeadline().toSeconds() + " seconds. Try a shorter question.", ex);
 		}
 		catch (RuntimeException ex) {
 			throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
 					"The model call failed: " + ex.getMessage(), ex);
 		}
+		String answer = answerText(response);
 		if (records.isEmpty()) {
 			return outOfScope();
 		}
@@ -162,6 +174,21 @@ public class StockAgent {
 			return text;
 		}
 		return text.substring(0, limit) + "... (" + (text.length() - limit) + " more characters)";
+	}
+
+	/**
+	 * Spring AI's tool-calling loop reports a reached {@code spring.ai.tools.limits} cap as an answer with its own
+	 * finish reason, not as an exception, so that answer is turned into a 502 here.
+	 */
+	private static String answerText(ChatResponse response) {
+		Generation result = response.getResult();
+		if (result == null) {
+			return null;
+		}
+		if (ToolCallLimitExceededException.FINISH_REASON.equals(result.getMetadata().getFinishReason())) {
+			throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, TOOL_LIMIT + result.getOutput().getText());
+		}
+		return result.getOutput().getText();
 	}
 
 	private static StockAnswer outOfScope() {

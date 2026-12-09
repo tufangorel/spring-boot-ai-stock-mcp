@@ -59,11 +59,11 @@ class ToolOrderAdvisorTests {
 				.containsKey(ToolOrder.ALLOWED);
 	}
 
-	private static ChatClientRequest request(Prompt prompt) {
+	static ChatClientRequest request(Prompt prompt) {
 		return ChatClientRequest.builder().prompt(prompt).build();
 	}
 
-	private static CallAdvisorChain chain(AtomicReference<ChatClientRequest> forwarded) {
+	static CallAdvisorChain chain(AtomicReference<ChatClientRequest> forwarded) {
 		return new CallAdvisorChain() {
 
 			@Override

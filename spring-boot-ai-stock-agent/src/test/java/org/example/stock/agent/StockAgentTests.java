@@ -3,6 +3,7 @@ package org.example.stock.agent;
 import io.micrometer.observation.ObservationRegistry;
 import io.micrometer.tracing.Tracer;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -14,6 +15,7 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
@@ -30,12 +32,14 @@ class StockAgentTests {
 	/** Friday 2026-11-06 15:55 in Istanbul. */
 	private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-11-06T12:55:00Z"), ZoneOffset.UTC);
 
+	private static final StockAgentProperties PROPERTIES = new StockAgentProperties(50, 10, Duration.ofSeconds(60));
+
 	private final ScriptedChatModel model = new ScriptedChatModel();
 
 	private final FakeTools tools = new FakeTools();
 
 	private final StockAgent agent = new StockAgent(ChatClient.builder(model), tools, JsonMapper.builder().build(),
-			CLOCK, new StockAgentProperties(50, 10), new SelectedChatModel("scripted/test"),
+			CLOCK, PROPERTIES, new SelectedChatModel("scripted/test"),
 			ObservationRegistry.NOOP, Tracer.NOOP);
 
 	@Test
@@ -280,7 +284,7 @@ class StockAgentTests {
 	void reportsAnUnreachableMcpServerAsABadGateway() {
 		StockAgent unreachable = new StockAgent(ChatClient.builder(model), () -> {
 			throw new IllegalStateException("Connection refused");
-		}, JsonMapper.builder().build(), CLOCK, new StockAgentProperties(50, 10), new SelectedChatModel("scripted/test"),
+		}, JsonMapper.builder().build(), CLOCK, PROPERTIES, new SelectedChatModel("scripted/test"),
 				ObservationRegistry.NOOP, Tracer.NOOP);
 
 		assertThatExceptionOfType(ResponseStatusException.class).isThrownBy(() -> unreachable.ask("ASELS fiyatı?"))
@@ -297,6 +301,41 @@ class StockAgentTests {
 		assertThatExceptionOfType(ResponseStatusException.class).isThrownBy(() -> agent.ask("ASELS fiyatı?"))
 				.satisfies(ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY))
 				.withMessageContaining("The model call failed: 401 Unauthorized");
+	}
+
+	@Test
+	void stopsAnAskThatPassesItsDeadlineBeforeTheNextModelRound() {
+		AskUserLimiterTests.MutableClock clock = new AskUserLimiterTests.MutableClock(CLOCK.instant());
+		ToolCallback slowFindSymbol = new ToolCallback() {
+
+			@Override
+			public org.springframework.ai.tool.definition.ToolDefinition getToolDefinition() {
+				return FakeTools.definition("findSymbol");
+			}
+
+			@Override
+			public String call(String toolInput) {
+				clock.plus(Duration.ofSeconds(61));
+				return FakeTools.mcpText(Samples.SYMBOLS_JSON);
+			}
+		};
+		StockAgent slow = new StockAgent(ChatClient.builder(new LoopingChatModel()),
+				() -> new ToolCallback[] { slowFindSymbol }, JsonMapper.builder().build(), clock, PROPERTIES,
+				new SelectedChatModel("scripted/test"), ObservationRegistry.NOOP, Tracer.NOOP);
+
+		assertThatExceptionOfType(ResponseStatusException.class).isThrownBy(() -> slow.ask(Samples.QUESTION))
+				.satisfies(ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT))
+				.withMessageContaining("The question took longer than 60 seconds. Try a shorter question.");
+	}
+
+	@Test
+	void answersAResponseWithoutAGenerationWithTheFixedSentence() {
+		tools.returning("getQuote", Samples.QUOTES_JSON);
+		StockAgent empty = new StockAgent(ChatClient.builder(prompt -> new ChatResponse(List.of())), tools,
+				JsonMapper.builder().build(), CLOCK, PROPERTIES,
+				new SelectedChatModel("scripted/test"), ObservationRegistry.NOOP, Tracer.NOOP);
+
+		assertThat(empty.ask("ASELS fiyatı?").answer()).isEqualTo(StockAgent.OUT_OF_SCOPE);
 	}
 
 	@Test

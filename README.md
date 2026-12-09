@@ -66,6 +66,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - [Stock Agent Model Call Token Cost](#stock-agent-model-call-token-cost)
 - [Stock Agent Guardrail](#stock-agent-guardrail)
 - [Stock Agent Allowed MCP Tools List](#stock-agent-allowed-mcp-tools-list)
+- [Stock Agent Ask Limits](#stock-agent-ask-limits)
 - [Stock Agent Trace Id Header](#stock-agent-trace-id-header)
 - [Stock Agent User Rate Limit](#stock-agent-user-rate-limit)
 - [Stock Agent Observability](#stock-agent-observability)
@@ -278,6 +279,7 @@ java -DAI_PROVIDER=anthropic -DANTHROPIC_API_KEY=sk-ant-... -DANTHROPIC_MODEL=cl
 | `STOCKS_PROVIDER_PERMITS_PER_MINUTE` | `30` | server: provider requests one `X-User-Id` may cause in a minute |
 | `STOCKS_PROVIDER_PERMITS_PER_MINUTE_TOTAL` | `60` | server: provider requests all callers together may cause in a minute |
 | `STOCKS_PROVIDER_PERMITS_IN_FLIGHT` | `4` | server: provider requests that may run at the same time |
+| `STOCKS_ASK_DEADLINE` | `60s` | agent: how long one ask may take before its next model round is refused with HTTP 504 (see [Stock Agent Ask Limits](#stock-agent-ask-limits)) |
 
 The MCP endpoint has no authentication, so the server listens on `127.0.0.1` only. Set `SERVER_ADDRESS` only if you put authentication in front of it.
 
@@ -344,7 +346,8 @@ A test in the agent module returns exactly this body, using the provider data re
 |--------|------|
 | 400 | `X-User-Id` is missing or blank, the question is blank, longer than `stocks.max-question-characters` (500), tries to change the agent's instructions, or is not in English or Turkish. A ticker alone, such as `ASELS?`, is not English or Turkish |
 | 429 | That `X-User-Id` has already asked 10 times in the current minute |
-| 502 | The MCP server cannot be reached, it did not provide `findSymbol`, `getQuote`, or `getHistory`, the model call fails, or the model returns no answer |
+| 502 | The MCP server cannot be reached, it did not provide `findSymbol`, `getQuote`, or `getHistory`, the model call fails or times out, the model asks for more tool calls than an answer may use, or the model returns no answer |
+| 504 | The ask has taken longer than `stocks.ask-deadline` (60 seconds) before its next model round |
 
 Further requests use the same endpoint and `X-User-Id` header. The English answer below uses the same recorded quote as the Turkish example. The HTTP 400 body also includes a `timestamp` for the time of the call.
 
@@ -1188,6 +1191,36 @@ flowchart TD
     Model --> Answer["Existing answer path"]
 ```
 
+## Stock Agent Ask Limits
+
+One ask runs Spring AI's tool-calling loop on a servlet thread: the model asks for a tool, the agent calls the MCP server, and the result goes back to the model for the next round. A model that never stops asking for tools, or a provider that does not answer, would hold that thread for minutes. The 10-per-minute limit counts asks, not rounds. Three limits bound one ask:
+
+| Limit | Setting | When it is reached |
+|-------|---------|--------------------|
+| 3 calls per tool and 6 tool calls in total | `spring.ai.tools.limits.max-calls-per-tool-default=3`, `max-total-tool-calls=6`, `on-limit-exceeded=throw` | HTTP 502 `The model asked for too many tool calls: Tool call limit (3) exceeded for tool 'findSymbol'. ...` |
+| 30 seconds per model HTTP call, tried once more | `spring.ai.openai.timeout=30s`, `max-retries=1`, and the same two for `spring.ai.anthropic` | HTTP 502 `The model call failed: ...` |
+| 60 seconds for the whole ask | `stocks.ask-deadline=60s` | HTTP 504 `The question took longer than 60 seconds. Try a shorter question.` |
+
+Each MCP tool call keeps its own 20-second limit, `spring.ai.mcp.client.request-timeout=20s`. A Borsa Istanbul answer needs one or two searches, a quote, and a history, so a normal question stays well under the tool limits.
+
+```mermaid
+flowchart TD
+    Ask["StockAgent.ask"] --> Loop["Spring AI tool-calling loop"]
+    Loop --> Deadline{"AskDeadlineAdvisor: before the deadline"}
+    Deadline -->|no| Timeout["HTTP 504"]
+    Deadline -->|yes| Order["ToolOrderAdvisor"]
+    Order --> Model["Model call, 30 s and one retry"]
+    Model -->|"asks for a tool"| Limits{"Within 3 per tool and 6 in total"}
+    Limits -->|no| TooMany["HTTP 502"]
+    Limits -->|yes| Mcp["MCP tool, 20 s"]
+    Mcp --> Loop
+    Model -->|"writes the answer"| Answer["StockAnswer"]
+```
+
+Spring AI does not throw when a tool limit is reached. Its loop ends with a response whose finish reason is `toolCallLimitExceeded` and whose text is the limit message, so `StockAgent` turns that response into the HTTP 502 instead of returning it as the answer.
+
+`AskDeadlineAdvisor` runs inside the loop, one place after Spring AI's `ToolCallingAdvisor`, like `ToolOrderAdvisor`. `StockAgent.ask` sets the deadline when the model is first called, and the advisor checks it before every model round. It cannot stop a model call or an MCP call that is already running, so the longest ask is the deadline plus one model call with its retry and one MCP call. The client may already have disconnected; the agent still stops at the next round.
+
 ## Stock Agent Trace Id Header
 
 Every `POST /api/stocks/ask` requires `X-User-Id` and receives one trace id and one span id before the question is checked. The trace id names that ask. The span id names the ask span. Both are returned on the response as `X-Trace-Id` and `X-Span-Id`, including HTTP 400 and HTTP 502. A value sent by the caller under those names is ignored, and the response has no `X-Request-Id`.
@@ -1346,7 +1379,7 @@ Date: Tue, 01 Dec 2026 08:29:54 GMT
 The tests make no network calls:
 
 - **Server:** provider responses recorded from the live endpoints are replayed with `MockRestServiceServer`. The tests cover the mapping, the Yahoo fallback, the one provider retry, the cache, the provider request limits, ticker normalization and market hours. An MCP test starts the server on a random port, connects with an MCP client, lists the tools and calls them. It also checks that the `X-User-Id` header selects the caller's budget and that a refused permit is a tool error, pins down the result format Spring AI's MCP client gives the agent, checks that each tool call is recorded as a timer and as a log line with its trace ID, and reads the health addresses. Further tests cover how provider requests are recorded for the `providers` health group, the tags of the `http.client.requests` timer, and the read timeout, against a local port that never answers.
-- **Agent:** a scripted `ChatModel` asks for tool calls and then answers, and fake tools stand in for the MCP server. The tests cover the structured response, the grounding warnings, the 400, 429 and 502 responses and both model providers. Whether a real model chooses the right tool is a separate check, described in [Tool-Choice Eval](#tool-choice-eval), and `./mvnw verify` does not run it.
+- **Agent:** a scripted `ChatModel` asks for tool calls and then answers, and fake tools stand in for the MCP server. The tests cover the structured response, the grounding warnings, the 400, 429, 502 and 504 responses, the tool-call limits and the ask deadline, and both model providers. Whether a real model chooses the right tool is a separate check, described in [Tool-Choice Eval](#tool-choice-eval), and `./mvnw verify` does not run it.
 
 JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw verify` runs the unit tests and the Spring or MCP tests in one pass, so each module has one coverage result. The `eval` tag is not included. These are the totals from that run:
 

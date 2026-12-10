@@ -21,23 +21,27 @@ class ModelCallCostLoggerProcessor implements BeanPostProcessor {
 
 	private final ObjectProvider<Tracer> tracer;
 
+	private final ObjectProvider<ModelPriceProperties> prices;
+
 	/**
-	 * The registry and tracer are resolved when a chat model is wrapped, not in this constructor. This processor is
-	 * created before other beans, and asking for them here would build the tracer before its handlers and exporters
-	 * exist.
+	 * The registry, tracer, and prices are resolved when a chat model is wrapped, not in this constructor. This
+	 * processor is created before other beans, and asking for them here would build the tracer before its handlers and
+	 * exporters exist.
 	 */
 	ModelCallCostLoggerProcessor(ObjectProvider<SelectedChatModel> selectedChatModel,
-			ObjectProvider<ObservationRegistry> observations, ObjectProvider<Tracer> tracer) {
+			ObjectProvider<ObservationRegistry> observations, ObjectProvider<Tracer> tracer,
+			ObjectProvider<ModelPriceProperties> prices) {
 		this.selectedChatModel = selectedChatModel;
 		this.observations = observations;
 		this.tracer = tracer;
+		this.prices = prices;
 	}
 
 	@Override
 	public Object postProcessAfterInitialization(Object bean, String beanName) {
 		if (bean instanceof OpenAiChatModel || bean instanceof AnthropicChatModel) {
 			return new ModelCallCostLogger((ChatModel) bean, selectedChatModel.getObject(), observations.getObject(),
-					tracer.getObject());
+					tracer.getObject(), prices.getObject());
 		}
 		return bean;
 	}

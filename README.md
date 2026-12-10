@@ -71,6 +71,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - [Stock Agent User Rate Limit](#stock-agent-user-rate-limit)
 - [Stock Agent Observability](#stock-agent-observability)
 - [Building And Testing](#building-and-testing)
+- [Architecture Decision Records](#architecture-decision-records)
 
 ## Tech Stack
 
@@ -280,6 +281,7 @@ java -DAI_PROVIDER=anthropic -DANTHROPIC_API_KEY=sk-ant-... -DANTHROPIC_MODEL=cl
 | `STOCKS_PROVIDER_PERMITS_PER_MINUTE_TOTAL` | `60` | server: provider requests all callers together may cause in a minute |
 | `STOCKS_PROVIDER_PERMITS_IN_FLIGHT` | `4` | server: provider requests that may run at the same time |
 | `STOCKS_ASK_DEADLINE` | `60s` | agent: how long one ask may take before its next model round is refused with HTTP 504 (see [Stock Agent Ask Limits](#stock-agent-ask-limits)) |
+| `stocks.model-prices[<model id>].input-per-million`, `stocks.model-prices[<model id>].output-per-million` | `gpt-6.1-sol` 2 and 10, `claude-fable-5-2` 8 and 40 | agent: list prices in US dollars per million tokens for the logged cost. Set them in `application.properties`, on the `java -jar` command line, or with `SPRING_APPLICATION_JSON`, because a plain environment variable cannot keep the dots in a model id (see [Setting A Model Price When Starting The Agent](#setting-a-model-price-when-starting-the-agent)) |
 
 The MCP endpoint has no authentication, so the server listens on `127.0.0.1` only. Set `SERVER_ADDRESS` only if you put authentication in front of it.
 
@@ -1138,7 +1140,73 @@ Spring AI asks the model once per round of its tool loop. A question where the m
 
 `ModelCallCostLogger` wraps the OpenAI or Anthropic chat model and reads that response's input and output token counts. The model name is the one this process was started with, the same label `SelectedChatModel` builds from `AI_PROVIDER` and `OPENAI_MODEL` or `ANTHROPIC_MODEL`. The question is not on the line.
 
-The dollar amount is the input tokens times the input list price, plus the output tokens times the output list price. Only two configured model ids have a price: `gpt-6.1-sol` at $2 per million input tokens and $10 per million output tokens, and `claude-fable-5-2` at $8 and $40. Any other `OPENAI_MODEL` or `ANTHROPIC_MODEL` is still named, and the token counts are still logged, but `estimatedCostUsd` is left off the line. Cached-input and reasoning tokens are not part of the estimate. When the response does not report token counts, the counts are left blank and there is no cost. A question rejected before the model is called writes no line. A model call that fails before a response also writes no line, because there is no usage to read.
+The dollar amount is the input tokens times the input list price, plus the output tokens times the output list price. The prices are in US dollars per million tokens and come from the agent's `application.properties`, keyed by model id. The brackets keep the dots in the model id:
+
+```properties
+stocks.model-prices[gpt-6.1-sol].input-per-million=2
+stocks.model-prices[gpt-6.1-sol].output-per-million=10
+stocks.model-prices[claude-fable-5-2].input-per-million=8
+stocks.model-prices[claude-fable-5-2].output-per-million=40
+```
+
+The prices follow the project's Centralize Configuration principle: settings that change independently of the code live in `application.properties`, not in source code. They used to be a hardcoded map in `ModelCallCostLogger`, so a new model or a price change meant editing Java, rebuilding, and releasing a new jar. Now adding a model or changing a price is a property change, with no code change, and the price can be overridden when the agent starts (see below). `ModelPriceProperties` binds the prices, and `ModelPrice` computes the cost; the logger holds no prices of its own. The reasons and the alternatives are in [ADR 5](docs/adr/0005-model-token-prices-in-configuration.md). Any `OPENAI_MODEL` or `ANTHROPIC_MODEL` with no entry is still named, and the token counts are still logged, but `estimatedCostUsd` is left off the line.
+
+### Setting A Model Price When Starting The Agent
+
+A price can also be set when the agent jar starts, without editing `application.properties`. A value given at startup replaces the one in `application.properties` for that model. The other models keep their prices. Quote each argument, because `[` and `]` are special characters in bash and PowerShell.
+
+Program arguments go after the jar. This example changes the `gpt-6.1-sol` price.
+
+bash:
+
+```bash
+java -jar spring-boot-ai-stock-agent/target/spring-boot-ai-stock-agent-0.0.1-SNAPSHOT.jar \
+  '--stocks.model-prices[gpt-6.1-sol].input-per-million=3' \
+  '--stocks.model-prices[gpt-6.1-sol].output-per-million=12'
+```
+
+PowerShell:
+
+```powershell
+java -jar spring-boot-ai-stock-agent/target/spring-boot-ai-stock-agent-0.0.1-SNAPSHOT.jar `
+  "--stocks.model-prices[gpt-6.1-sol].input-per-million=3" `
+  "--stocks.model-prices[gpt-6.1-sol].output-per-million=12"
+```
+
+JVM system properties (`-D`) go before `-jar`. This example adds a price for a model that has none, and selects that model.
+
+bash:
+
+```bash
+java '-Dstocks.model-prices[gpt-4o-mini].input-per-million=0.15' \
+  '-Dstocks.model-prices[gpt-4o-mini].output-per-million=0.6' \
+  -DOPENAI_MODEL=gpt-4o-mini \
+  -jar spring-boot-ai-stock-agent/target/spring-boot-ai-stock-agent-0.0.1-SNAPSHOT.jar
+```
+
+PowerShell:
+
+```powershell
+java "-Dstocks.model-prices[gpt-4o-mini].input-per-million=0.15" `
+  "-Dstocks.model-prices[gpt-4o-mini].output-per-million=0.6" `
+  "-DOPENAI_MODEL=gpt-4o-mini" `
+  -jar spring-boot-ai-stock-agent/target/spring-boot-ai-stock-agent-0.0.1-SNAPSHOT.jar
+```
+
+A new model needs both `input-per-million` and `output-per-million`. If only one is set, the agent still starts and answers, but that model's lines have no `estimatedCostUsd`, the same as a model with no price. An environment variable name cannot keep the dots in a model id, so a plain variable such as `STOCKS_MODELPRICES_...` does not work. Use `SPRING_APPLICATION_JSON` when the price must come from the environment, for example in a container:
+
+```powershell
+$env:SPRING_APPLICATION_JSON='{"stocks":{"model-prices":{"gpt-6.1-sol":{"input-per-million":3,"output-per-million":12}}}}'
+java -jar spring-boot-ai-stock-agent/target/spring-boot-ai-stock-agent-0.0.1-SNAPSHOT.jar
+```
+
+With the program-argument or the `SPRING_APPLICATION_JSON` example, a `gpt-6.1-sol` call with 840 input tokens and 40 output tokens logs `estimatedCostUsd=0.003000`.
+
+### When A Line Has No Cost Or Is Not Written
+
+Cached-input and reasoning tokens are not part of the estimate. When the response does not report token counts, the counts are left blank and there is no cost. A question rejected before the model is called writes no line. A model call that fails before a response also writes no line, because there is no usage to read.
+
+A streamed model call gets the same `agent model call` span and writes one line when the stream completes, with the tools from every chunk and the last token counts the stream reported. A stream that fails or is cancelled writes no line. The agent does not stream today; `StockAgent` uses the blocking call. OpenAI reports token counts for a stream only when stream usage is turned on, so without it the counts are blank.
 
 The line uses Apache Commons Logging, the same API as the tool-call audit.
 
@@ -1403,9 +1471,21 @@ JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw v
       <td><code>spring-boot-ai-stock-agent</code></td>
       <td>Unit tests and the Spring context tests. The <code>eval</code> tag is excluded.</td>
       <td style="background-color:#c8e6c9">100%</td>
-      <td style="background-color:#ffe0b2">98.3%</td>
+      <td style="background-color:#ffe0b2">98.4%</td>
     </tr>
   </tbody>
 </table>
 
 The HTML report in the same directory is where a missed line can be opened.
+
+## Architecture Decision Records
+
+An architecture decision record (ADR) explains why a design choice was made: the context, the decision, its consequences, and the alternatives that were not taken. The sections above describe how the application works now; the ADRs keep the reasons. Each ADR is one file in [`docs/adr`](docs/adr), numbered in the order it was decided. An accepted ADR is not edited to change the decision. A new ADR replaces it, and the old one is marked `Superseded by` the new number.
+
+| ADR | Decision | Status | Date |
+|-----|----------|--------|------|
+| [1](docs/adr/0001-model-api-keys-from-the-environment.md) | Model API keys come from the environment or startup arguments, never from the repository | Accepted | 2026-11-06 |
+| [2](docs/adr/0002-in-memory-ask-rate-limit-per-user.md) | Each `X-User-Id` gets 10 asks a minute in an in-memory Bucket4j and Caffeine cache, which a restart clears | Accepted | 2026-11-25 |
+| [3](docs/adr/0003-mcp-server-provider-request-limits.md) | The MCP server limits TradingView and Yahoo requests per caller, per process, and in flight, and refuses with a tool error | Accepted | 2026-12-08 |
+| [4](docs/adr/0004-bound-each-ask.md) | One ask is bounded by tool-call limits, 30-second model calls, and a 60-second deadline | Accepted | 2026-12-09 |
+| [5](docs/adr/0005-model-token-prices-in-configuration.md) | Model token prices are properties in `application.properties`, not Java code, and a missing price only drops the cost | Accepted | 2026-12-10 |

@@ -167,8 +167,8 @@ class StockAgentIntegrationTests {
 		@Bean
 		@Primary
 		ModelCallCostLogger loggingModel(ScriptedChatModel scripted, SelectedChatModel selected,
-				ObservationRegistry observations, Tracer tracer) {
-			return new ModelCallCostLogger(scripted, selected, observations, tracer);
+				ObservationRegistry observations, Tracer tracer, ModelPriceProperties prices) {
+			return new ModelCallCostLogger(scripted, selected, observations, tracer, prices);
 		}
 
 		@Bean

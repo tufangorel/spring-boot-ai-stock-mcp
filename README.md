@@ -53,6 +53,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - [Example Request From Stock Agent To MCP Server](#example-request-from-stock-agent-to-mcp-server)
 - [Keeping The Answer Honest](#keeping-the-answer-honest)
 - [Limits](#limits)
+- [MCP Server Cache](#mcp-server-cache)
 - [Stock Data Provider Retry Mechanism Implementation](#stock-data-provider-retry-mechanism-implementation)
 - [Using The MCP Server From Cursor](#using-the-mcp-server-from-cursor)
 - [MCP Server Observability](#mcp-server-observability)
@@ -96,7 +97,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - **Jakarta Bean Validation** (Hibernate Validator 9.1.6.Final) for the request body
 - **springdoc-openapi 3.2.1** for the OpenAPI description and Swagger UI of the agent
 - **Bucket4j 8.23.0** (`bucket4j_jdk17-core`) for the per-user limit on `POST /api/stocks/ask` in the agent and for the provider request limits in the MCP server. The version is pinned in both module poms.
-- **Caffeine 3.3.1** holds one Bucket4j bucket per `X-User-Id` in each application and drops an idle user after one minute. The version is the one Spring Boot brings in.
+- **Caffeine 3.3.1** holds one Bucket4j bucket per `X-User-Id` in each application and drops an idle user after one minute. In the MCP server it also holds the quote, symbol search and history caches. The version is the one Spring Boot brings in.
 
 **Market data**
 
@@ -130,7 +131,8 @@ The tools are named for what the caller wants, not for a provider, so the model 
 - quotes and symbol search come from TradingView, and quotes fall back to Yahoo when TradingView fails or does not know a ticker
 - price history comes from Yahoo
 - symbol search, price history and the Yahoo quote fallback are tried once more after a quick temporary failure; TradingView quotes are not, so the Yahoo fallback is not delayed (see [Provider retries](#provider-retries))
-- results are cached for 60 seconds, and every outbound request has a 3-second connect timeout and a 5-second read timeout
+- results are cached for 60 seconds, at most 1000 per cache, and one load is shared by callers that ask for the same thing at once (see [MCP Server Cache](#mcp-server-cache))
+- every outbound request has a 3-second connect timeout and a 5-second read timeout
 - a request that leaves the server spends a permit of the caller's `X-User-Id` and of the whole process, so no client can flood the providers (see [MCP Stock Server Rate Limiter](#mcp-stock-server-rate-limiter))
 
 ## Tools
@@ -280,6 +282,7 @@ java -DAI_PROVIDER=anthropic -DANTHROPIC_API_KEY=sk-ant-... -DANTHROPIC_MODEL=cl
 | `STOCKS_PROVIDER_PERMITS_PER_MINUTE` | `30` | server: provider requests one `X-User-Id` may cause in a minute |
 | `STOCKS_PROVIDER_PERMITS_PER_MINUTE_TOTAL` | `60` | server: provider requests all callers together may cause in a minute |
 | `STOCKS_PROVIDER_PERMITS_IN_FLIGHT` | `4` | server: provider requests that may run at the same time |
+| `STOCKS_CACHE_MAX_ENTRIES` | `1000` | server: the most entries each of the quote, symbol search and history caches keeps (see [MCP Server Cache](#mcp-server-cache)) |
 | `STOCKS_ASK_DEADLINE` | `60s` | agent: how long one ask may take before its next model round is refused with HTTP 504 (see [Stock Agent Ask Limits](#stock-agent-ask-limits)) |
 | `stocks.model-prices[<model id>].input-per-million`, `stocks.model-prices[<model id>].output-per-million` | `gpt-6.1-sol` 2 and 10, `claude-fable-5-2` 8 and 40 | agent: list prices in US dollars per million tokens for the logged cost. Set them in `application.properties`, on the `java -jar` command line, or with `SPRING_APPLICATION_JSON`, because a plain environment variable cannot keep the dots in a model id (see [Setting A Model Price When Starting The Agent](#setting-a-model-price-when-starting-the-agent)) |
 
@@ -501,6 +504,27 @@ Plain integers such as times, dates and the 15-minute delay are not checked.
 - **Provider request limits.** The MCP server spends at most 30 provider requests a minute for one `X-User-Id` and 60 for all callers together; a refused call is a tool error. See [MCP Stock Server Rate Limiter](#mcp-stock-server-rate-limiter).
 - **Market hours.** Open means weekdays from 10:00 to 18:00 Istanbul time. Public holidays and half days are not modeled, so on those days `marketOpen` can be wrong.
 - **Not investment advice.** The disclaimer is part of every response.
+
+## MCP Server Cache
+
+`QuoteService` keeps quotes, symbol searches and histories for `stocks.cache-ttl` (60 seconds), so a repeated question inside that minute calls no provider and spends no permit. Each of the three caches is a [`SharedLoadCache`](spring-boot-ai-stock-mcp-server/src/main/java/org/example/stock/mcp/SharedLoadCache.java), a Caffeine cache that keeps at most `stocks.cache-max-entries` (1000) entries and removes an entry when it expires. Evicting an entry only costs one later provider call.
+
+```mermaid
+flowchart TD
+    Tool["findSymbol, getQuote, getHistory"] --> Get["SharedLoadCache.get"]
+    Get -->|"value present"| Hit["return cached value"]
+    Get -->|"load in progress"| Join["wait for that load"]
+    Get -->|"absent"| Lead["first caller loads on its own thread"]
+    Lead --> Provider["TradingView or Yahoo"]
+    Provider --> Store["store until cache-ttl, at most cache-max-entries"]
+    Store --> Join
+```
+
+- **One load per key.** When several callers miss the same key at once, the first one calls the provider on its own request thread, and the others wait for its answer. Only the first caller spends a provider permit. Its `X-User-Id` and its tool span stay with the provider call. `getQuote` sends the tickers no other caller is loading in one TradingView batch and waits for the rest.
+- **Failures are not cached.** A provider failure, a refused permit, and a ticker no provider knows are not stored, so the next call asks again. Every caller that waited for a failed load gets the same tool error as the caller that ran it. An accepted search with no matches is stored like any other answer.
+- **Logging.** Caffeine would log every failed load as a WARNING with a stack trace. The tool error already reports it, so `logging.level.com.github.benmanes.caffeine.cache.LocalAsyncCache` is `error`.
+
+The reasons and the alternatives are in [ADR 6](docs/adr/0006-bounded-shared-load-cache.md).
 
 ## Stock Data Provider Retry Mechanism Implementation
 
@@ -752,7 +776,7 @@ Only a request that is about to leave the server is counted:
 - `getQuote`: one for the TradingView batch of the tickers that are not cached, plus one for each Yahoo fallback
 - `getHistory`: one for the Yahoo history request
 
-A cache hit, a question or another language rejected by the tool, and a bad ticker, range or interval spend nothing. The 60-second caches still answer first, so a repeated question inside that minute is free. Two identical requests that miss the cache at the same moment can each call the provider. The in-flight limit bounds how many of those run at once.
+A cache hit, a question or another language rejected by the tool, and a bad ticker, range or interval spend nothing. The 60-second caches still answer first, so a repeated question inside that minute is free. Identical requests that miss the cache at the same moment share one provider call, and only the caller that makes it spends a permit (see [MCP Server Cache](#mcp-server-cache)). The in-flight limit bounds how many different provider calls run at once.
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
@@ -1446,7 +1470,7 @@ Date: Tue, 01 Dec 2026 08:29:54 GMT
 
 The tests make no network calls:
 
-- **Server:** provider responses recorded from the live endpoints are replayed with `MockRestServiceServer`. The tests cover the mapping, the Yahoo fallback, the one provider retry, the cache, the provider request limits, ticker normalization and market hours. An MCP test starts the server on a random port, connects with an MCP client, lists the tools and calls them. It also checks that the `X-User-Id` header selects the caller's budget and that a refused permit is a tool error, pins down the result format Spring AI's MCP client gives the agent, checks that each tool call is recorded as a timer and as a log line with its trace ID, and reads the health addresses. Further tests cover how provider requests are recorded for the `providers` health group, the tags of the `http.client.requests` timer, and the read timeout, against a local port that never answers.
+- **Server:** provider responses recorded from the live endpoints are replayed with `MockRestServiceServer`. The tests cover the mapping, the Yahoo fallback, the one provider retry, the cache with its expiry, size cap and one shared load for concurrent misses, the provider request limits, ticker normalization and market hours. An MCP test starts the server on a random port, connects with an MCP client, lists the tools and calls them. It also checks that the `X-User-Id` header selects the caller's budget and that a refused permit is a tool error, pins down the result format Spring AI's MCP client gives the agent, checks that each tool call is recorded as a timer and as a log line with its trace ID, and reads the health addresses. Further tests cover how provider requests are recorded for the `providers` health group, the tags of the `http.client.requests` timer, and the read timeout, against a local port that never answers.
 - **Agent:** a scripted `ChatModel` asks for tool calls and then answers, and fake tools stand in for the MCP server. The tests cover the structured response, the grounding warnings, the 400, 429, 502 and 504 responses, the tool-call limits and the ask deadline, and both model providers. Whether a real model chooses the right tool is a separate check, described in [Tool-Choice Eval](#tool-choice-eval), and `./mvnw verify` does not run it.
 
 JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw verify` runs the unit tests and the Spring or MCP tests in one pass, so each module has one coverage result. The `eval` tag is not included. These are the totals from that run:
@@ -1489,3 +1513,4 @@ An architecture decision record (ADR) explains why a design choice was made: the
 | [3](docs/adr/0003-mcp-server-provider-request-limits.md) | The MCP server limits TradingView and Yahoo requests per caller, per process, and in flight, and refuses with a tool error | Accepted | 2026-12-08 |
 | [4](docs/adr/0004-bound-each-ask.md) | One ask is bounded by tool-call limits, 30-second model calls, and a 60-second deadline | Accepted | 2026-12-09 |
 | [5](docs/adr/0005-model-token-prices-in-configuration.md) | Model token prices are properties in `application.properties`, not Java code, and a missing price only drops the cost | Accepted | 2026-12-10 |
+| [6](docs/adr/0006-bounded-shared-load-cache.md) | The MCP server caches expire, keep at most 1000 entries each, share one provider load per key, and do not keep failures | Accepted | 2026-12-11 |

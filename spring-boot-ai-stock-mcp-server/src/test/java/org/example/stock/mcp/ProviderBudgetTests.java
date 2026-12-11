@@ -104,7 +104,7 @@ class ProviderBudgetTests {
 		return new StockProperties(defaults.cacheTtl(), defaults.connectTimeout(), defaults.readTimeout(),
 				defaults.tradingViewUrl(), defaults.yahooUrl(), defaults.userAgent(), defaults.yahooDelayMinutes(),
 				defaults.maxSymbols(), defaults.maxMatches(), defaults.maxCandles(), defaults.recordToolPayloads(),
-				defaults.maxPayloadCharacters(), perCaller, total, inFlight);
+				defaults.maxPayloadCharacters(), perCaller, total, inFlight, defaults.cacheMaxEntries());
 	}
 
 }

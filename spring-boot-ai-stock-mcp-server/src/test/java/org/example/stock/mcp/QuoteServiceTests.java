@@ -8,6 +8,11 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.example.stock.mcp.StockData.History;
 import org.example.stock.mcp.StockData.Quote;
@@ -177,6 +182,42 @@ class QuoteServiceTests {
 	}
 
 	@Test
+	void asksAgainForATickerNoProviderFound() {
+		given(tradingView.quotes(anyList(), anyBoolean())).willReturn(List.of());
+		given(yahoo.quote("NOPE1", true)).willReturn(Optional.empty());
+
+		assertThat(service.quotes(ADA, List.of("NOPE1")).notFound()).containsExactly("NOPE1");
+		assertThat(service.quotes(ADA, List.of("NOPE1")).notFound()).containsExactly("NOPE1");
+
+		verify(yahoo, times(2)).quote("NOPE1", true);
+	}
+
+	@Test
+	void sharesOneSearchBetweenCallersThatAskTogether() throws Exception {
+		CountDownLatch searching = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		given(tradingView.search("aselsan", 5)).willAnswer(invocation -> {
+			searching.countDown();
+			WaitingCaller.await(release);
+			return List.of(new SymbolMatch("ASELS", "Aselsan", "BIST"));
+		});
+		ExecutorService threads = Executors.newFixedThreadPool(2);
+		try {
+			Future<SymbolMatches> first = threads.submit(() -> service.findSymbol(ADA, "aselsan"));
+			assertThat(searching.await(5, TimeUnit.SECONDS)).isTrue();
+			Future<SymbolMatches> second = WaitingCaller.start(threads, () -> service.findSymbol("cursor", "Aselsan"));
+
+			release.countDown();
+
+			assertThat(second.get(5, TimeUnit.SECONDS)).isEqualTo(first.get(5, TimeUnit.SECONDS));
+			verify(tradingView, times(1)).search(anyString(), anyInt());
+		}
+		finally {
+			threads.shutdownNow();
+		}
+	}
+
+	@Test
 	void rejectsTooFewOrTooManyTickers() {
 		List<String> eleven = new ArrayList<>();
 		for (int i = 0; i < 11; i++) {
@@ -310,6 +351,22 @@ class QuoteServiceTests {
 		assertThatIllegalStateException().isThrownBy(() -> service.history(ADA, "ASELS", "1d", null))
 				.withMessageStartingWith("Price history is unavailable");
 		verify(yahoo, times(1)).history("ASELS", "1d", "5m", 120);
+	}
+
+	@Test
+	void asksAgainAfterAnUnknownTickerOrAFailedHistory() {
+		given(yahoo.history("NOPE1", "1d", "5m", 120)).willReturn(Optional.empty());
+		given(yahoo.history("ASELS", "1d", "5m", 120)).willThrow(timeout("Yahoo timed out"));
+
+		for (int i = 0; i < 2; i++) {
+			assertThatIllegalArgumentException().isThrownBy(() -> service.history(ADA, "NOPE1", "1d", null))
+					.withMessage("No Borsa Istanbul stock has the ticker NOPE1. Use findSymbol to look it up by company name.");
+			assertThatIllegalStateException().isThrownBy(() -> service.history(ADA, "ASELS", "1d", null))
+					.withMessageStartingWith("Price history is unavailable");
+		}
+
+		verify(yahoo, times(2)).history("NOPE1", "1d", "5m", 120);
+		verify(yahoo, times(2)).history("ASELS", "1d", "5m", 120);
 	}
 
 	@Test

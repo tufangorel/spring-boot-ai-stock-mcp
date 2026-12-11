@@ -7,7 +7,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
 import org.apache.commons.logging.Log;
@@ -27,7 +26,8 @@ import org.springframework.web.client.RestClientException;
  * symbol search come from TradingView, with Yahoo as the quote fallback; history comes from Yahoo. Search, history
  * and the Yahoo quote fallback are tried once more after a quick temporary failure; TradingView quotes are not,
  * so that the Yahoo fallback is not delayed. Every request that leaves the server goes through {@link ProviderBudget}
- * for the caller that asked; a cached answer or a rejected argument spends nothing.
+ * for the caller that asked; a cached answer or a rejected argument spends nothing. When callers miss the cache for
+ * the same key at once, only the first one calls the provider, and the others wait for its answer and spend nothing.
  */
 @Service
 public class QuoteService {
@@ -59,11 +59,11 @@ public class QuoteService {
 
 	private final StockProperties properties;
 
-	private final TtlCache<String, Quote> quotes;
+	private final SharedLoadCache<String, Quote> quotes;
 
-	private final TtlCache<String, SymbolMatches> searches;
+	private final SharedLoadCache<String, SymbolMatches> searches;
 
-	private final TtlCache<String, History> histories;
+	private final SharedLoadCache<String, History> histories;
 
 	public QuoteService(TradingViewClient tradingView, YahooClient yahoo, ProviderRetry providerRetry,
 			ProviderBudget budget, MarketClock marketClock, StockProperties properties, Clock clock) {
@@ -73,9 +73,9 @@ public class QuoteService {
 		this.budget = budget;
 		this.marketClock = marketClock;
 		this.properties = properties;
-		this.quotes = new TtlCache<>(clock, properties.cacheTtl());
-		this.searches = new TtlCache<>(clock, properties.cacheTtl());
-		this.histories = new TtlCache<>(clock, properties.cacheTtl());
+		this.quotes = new SharedLoadCache<>(clock, properties.cacheTtl(), properties.cacheMaxEntries());
+		this.searches = new SharedLoadCache<>(clock, properties.cacheTtl(), properties.cacheMaxEntries());
+		this.histories = new SharedLoadCache<>(clock, properties.cacheTtl(), properties.cacheMaxEntries());
 	}
 
 	public SymbolMatches findSymbol(String caller, String query) {
@@ -85,21 +85,15 @@ public class QuoteService {
 		}
 		QuestionLanguage.reject(text);
 		SymbolLookup.reject(text);
-		String key = text.toLowerCase(Locale.ROOT);
-		Optional<SymbolMatches> cached = searches.get(key);
-		if (cached.isPresent()) {
-			return cached.get();
-		}
-		SymbolMatches matches;
-		try {
-			matches = new SymbolMatches(text, budget.call(caller, () -> providerRetry.execute("TradingView search",
-					() -> tradingView.search(text, properties.maxMatches()))));
-		}
-		catch (RestClientException ex) {
-			throw unavailable("Symbol search is unavailable", ex);
-		}
-		searches.put(key, matches);
-		return matches;
+		return searches.get(text.toLowerCase(Locale.ROOT), () -> {
+			try {
+				return new SymbolMatches(text, budget.call(caller, () -> providerRetry.execute("TradingView search",
+						() -> tradingView.search(text, properties.maxMatches()))));
+			}
+			catch (RestClientException ex) {
+				throw unavailable("Symbol search is unavailable", ex);
+			}
+		});
 	}
 
 	public Quotes quotes(String caller, List<String> symbols) {
@@ -110,17 +104,7 @@ public class QuoteService {
 		if (tickers.isEmpty() || tickers.size() > properties.maxSymbols()) {
 			throw new IllegalArgumentException("Ask for 1 to " + properties.maxSymbols() + " tickers at a time.");
 		}
-		Map<String, Quote> found = new LinkedHashMap<>();
-		List<String> missing = new ArrayList<>();
-		for (String ticker : tickers) {
-			quotes.get(ticker).ifPresentOrElse(quote -> found.put(ticker, quote), () -> missing.add(ticker));
-		}
-		if (!missing.isEmpty()) {
-			fetch(caller, missing).forEach((ticker, quote) -> {
-				quotes.put(ticker, quote);
-				found.put(ticker, quote);
-			});
-		}
+		Map<String, Quote> found = quotes.getAll(tickers, missing -> fetch(caller, missing));
 		List<Quote> ordered = new ArrayList<>();
 		List<String> notFound = new ArrayList<>();
 		for (String ticker : tickers) {
@@ -146,23 +130,17 @@ public class QuoteService {
 			throw new IllegalArgumentException("Interval \"" + chosen + "\" does not fit range " + range
 					+ ". Use one of " + String.join(", ", allowed) + ".");
 		}
-		String key = ticker + "|" + range + "|" + chosen;
-		Optional<History> cached = histories.get(key);
-		if (cached.isPresent()) {
-			return cached.get();
-		}
-		History history;
-		try {
-			history = budget.call(caller, () -> providerRetry.execute("Yahoo history",
-					() -> yahoo.history(ticker, range, chosen, properties.maxCandles())))
-					.orElseThrow(() -> new IllegalArgumentException("No Borsa Istanbul stock has the ticker " + ticker
-							+ ". Use findSymbol to look it up by company name."));
-		}
-		catch (RestClientException ex) {
-			throw unavailable("Price history is unavailable", ex);
-		}
-		histories.put(key, history);
-		return history;
+		return histories.get(ticker + "|" + range + "|" + chosen, () -> {
+			try {
+				return budget.call(caller, () -> providerRetry.execute("Yahoo history",
+						() -> yahoo.history(ticker, range, chosen, properties.maxCandles())))
+						.orElseThrow(() -> new IllegalArgumentException("No Borsa Istanbul stock has the ticker "
+								+ ticker + ". Use findSymbol to look it up by company name."));
+			}
+			catch (RestClientException ex) {
+				throw unavailable("Price history is unavailable", ex);
+			}
+		});
 	}
 
 	private Map<String, Quote> fetch(String caller, List<String> tickers) {

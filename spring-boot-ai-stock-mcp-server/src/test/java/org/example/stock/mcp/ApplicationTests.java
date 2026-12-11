@@ -23,6 +23,7 @@ class ApplicationTests {
 		assertThat(context.getBean(TradingViewClient.class)).isNotNull();
 		assertThat(context.getBean(YahooClient.class)).isNotNull();
 		assertThat(properties).isEqualTo(StockProperties.defaults());
+		assertThat(properties.cacheMaxEntries()).isEqualTo(1000);
 	}
 
 }

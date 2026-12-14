@@ -72,6 +72,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - [Stock Agent User Rate Limit](#stock-agent-user-rate-limit)
 - [Stock Agent Observability](#stock-agent-observability)
 - [Building And Testing](#building-and-testing)
+- [Load Testing MCP Stock Server](#load-testing-mcp-stock-server)
 - [Architecture Decision Records](#architecture-decision-records)
 
 ## Tech Stack
@@ -118,9 +119,10 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - **JUnit 6** (Jupiter 6.1.3), **AssertJ 3.27.7** and **Mockito 5.24.0**
 - **Spring Boot Test**: `MockMvc`, `MockRestServiceServer` and output capture, and Micrometer's `TestObservationRegistry`
 - **JaCoCo 0.8.16** for coverage reports
+- **Gatling 3.14.6** (`io.gatling.highcharts:gatling-charts-highcharts`) drives the MCP server load test from `spring-boot-ai-stock-mcp-server-load-test`. It is not part of `./mvnw verify` (see [Load Testing MCP Stock Server](#load-testing-mcp-stock-server))
 - **GitHub Actions**: `mvn verify` on JDK 25 (Temurin) for every push and pull request to `main`
 
-The versions of Java, Spring Boot, Spring AI, springdoc-openapi and JaCoCo are set in [`pom.xml`](pom.xml). Bucket4j is pinned in the agent and server poms. The others are the ones those bring in.
+The versions of Java, Spring Boot, Spring AI, springdoc-openapi and JaCoCo are set in [`pom.xml`](pom.xml). Bucket4j is pinned in the agent and server poms. Gatling is pinned in the load-test pom. The others are the ones those bring in.
 
 ## Why MCP
 
@@ -920,11 +922,11 @@ Within one minute both minutes refill, and the refused queries succeed. A caller
 1. Download Jaeger 2 for your system from its [releases page](https://github.com/jaegertracing/jaeger/releases), for example `jaeger-2.23.0-windows-amd64.zip`, unpack it, and start `jaeger` (`jaeger.exe` on Windows) without arguments. It keeps the traces in memory until it stops.
 2. Start the server with the `otel` profile:
    ```bash
-     export SPRING_PROFILES_ACTIVE=otel
-     ./mvnw -pl spring-boot-ai-stock-mcp-server spring-boot:run
+      export SPRING_PROFILES_ACTIVE=otel
+      ./mvnw -pl spring-boot-ai-stock-mcp-server spring-boot:run
    ```
 
-     On Windows, set it with `$env:SPRING_PROFILES_ACTIVE="otel"`.
+      On Windows, set it with `$env:SPRING_PROFILES_ACTIVE="otel"`.
 3. Call a tool, by asking the agent a question or from Cursor.
 4. Open `http://localhost:16686`, choose the service `spring-boot-ai-stock-mcp-server` and select Find Traces. A tool call is a trace named `http post /mcp` that contains a `tools/call` span. Select that span: the GenAI tab shows the arguments and the result, and the Details tab shows every attribute.
 
@@ -1471,36 +1473,203 @@ Date: Tue, 01 Dec 2026 08:29:54 GMT
 The tests make no network calls:
 
 - **Server:** provider responses recorded from the live endpoints are replayed with `MockRestServiceServer`. The tests cover the mapping, the Yahoo fallback, the one provider retry, the cache with its expiry, size cap and one shared load for concurrent misses, the provider request limits, ticker normalization and market hours. An MCP test starts the server on a random port, connects with an MCP client, lists the tools and calls them. It also checks that the `X-User-Id` header selects the caller's budget and that a refused permit is a tool error, pins down the result format Spring AI's MCP client gives the agent, checks that each tool call is recorded as a timer and as a log line with its trace ID, and reads the health addresses. Further tests cover how provider requests are recorded for the `providers` health group, the tags of the `http.client.requests` timer, and the read timeout, against a local port that never answers.
-- **Agent:** a scripted `ChatModel` asks for tool calls and then answers, and fake tools stand in for the MCP server. The tests cover the structured response, the grounding warnings, the 400, 429, 502 and 504 responses, the tool-call limits and the ask deadline, and both model providers. Whether a real model chooses the right tool is a separate check, described in [Tool-Choice Eval](#tool-choice-eval), and `./mvnw verify` does not run it.
+- **Agent:** a scripted `ChatModel` asks for tool calls and then answers, and fake tools stand in for the MCP server. The tests cover the structured response, the grounding warnings, the 400, 429, 502 and 504 responses, the tool-call limits and the ask deadline, and both model providers. Whether a real model chooses the right tool is a separate check, described in [Tool-Choice Eval](#tool-choice-eval), and `./mvnw verify` does not run it. The same command compiles the load-test module and does not run its Gatling simulations. Those are `gatling:test`, described in [Load Testing MCP Stock Server](#load-testing-mcp-stock-server).
 
 JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw verify` runs the unit tests and the Spring or MCP tests in one pass, so each module has one coverage result. The `eval` tag is not included. These are the totals from that run:
 
-<table>
-  <thead>
-    <tr>
-      <th>Module</th>
-      <th>What <code>./mvnw verify</code> runs</th>
-      <th>Line coverage</th>
-      <th>Branch coverage</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>spring-boot-ai-stock-mcp-server</code></td>
-      <td>Unit tests and the MCP client test</td>
-      <td style="background-color:#ffe0b2">99.6%</td>
-      <td style="background-color:#ffe0b2">99.5%</td>
-    </tr>
-    <tr>
-      <td><code>spring-boot-ai-stock-agent</code></td>
-      <td>Unit tests and the Spring context tests. The <code>eval</code> tag is excluded.</td>
-      <td style="background-color:#c8e6c9">100%</td>
-      <td style="background-color:#ffe0b2">98.4%</td>
-    </tr>
-  </tbody>
-</table>
+| Module                            | What `./mvnw verify` runs                                            | Line coverage | Branch coverage |
+| --------------------------------- | -------------------------------------------------------------------- | ------------- | --------------- |
+| `spring-boot-ai-stock-mcp-server` | Unit tests and the MCP client test                                   | 99.6%         | 99.5%           |
+| `spring-boot-ai-stock-agent`      | Unit tests and the Spring context tests. The `eval` tag is excluded. | 100%          | 98.4%           |
 
 The HTML report in the same directory is where a missed line can be opened.
+
+## Load Testing MCP Stock Server
+
+The load test drives one MCP server instance and does not start the agent. Gatling's Java DSL sends the same Streamable HTTP calls an MCP client sends, so the run measures the server, its cache, and its provider limits. The module [`spring-boot-ai-stock-mcp-server-load-test`](spring-boot-ai-stock-mcp-server-load-test) sits next to the server and the agent. `./mvnw verify` compiles it and does not run it. JaCoCo is not applied to it. The reasons are in [ADR 7](docs/adr/0007-gatling-load-test-with-stub-provider.md).
+
+```mermaid
+flowchart LR
+    subgraph gatlingJvm [Gatling JVM]
+        Users["Virtual users"]
+        Stub["StubProvider on 127.0.0.1:9090"]
+    end
+    subgraph serverJvm [One MCP server JVM]
+        Mcp["POST /mcp"]
+        Actuator["GET /actuator/metrics"]
+    end
+    Users -->|"initialize, initialized, tools/call"| Mcp
+    Users -->|"before and after"| Actuator
+    Mcp -->|"target=stub"| Stub
+    Mcp -->|"target=live"| Live["TradingView and Yahoo"]
+```
+
+One virtual user is one client. It keeps its own connection.
+
+```mermaid
+sequenceDiagram
+    participant User as VirtualUser
+    participant Server as McpServer
+    User->>Server: POST /mcp initialize
+    Server-->>User: 200 and Mcp-Session-Id
+    User->>Server: POST /mcp notifications/initialized
+    Server-->>User: 202
+    User->>Server: POST /mcp tools/call
+    Server-->>User: text/event-stream, data line with isError
+```
+
+A check reads the `data:` line. `"isError":false` is a success. A tool error such as "Too many data requests" is a failed request in the report, except in the distinct-keys simulation, where that sentence is the expected result.
+
+```mermaid
+flowchart TD
+    Script["load-test.ps1 or load-test.sh"] --> Jar["Build the server jar if it is missing"]
+    Jar --> Start["Start one server, with stub URLs when target=stub"]
+    Start --> Health["Wait until /actuator/health is UP"]
+    Health --> Before["Gatling before: start the stub, read http.client.requests"]
+    Before --> Scenario["Run the simulation"]
+    Scenario --> After["Gatling after: read the metric again, print the difference, stop the stub"]
+    After --> Stop["Script stops the server and prints the report path"]
+```
+
+### Targets
+
+| Target | What the server calls | How hard |
+|--------|----------------------|----------|
+| `stub` | A local stub on `127.0.0.1:9090` that replies with the recorded TradingView and Yahoo JSON, after `stubLatency` (200 ms) | The high-load defaults below |
+| `live` | The real TradingView and Yahoo endpoints | Capped: 200 users in a burst, 20 new users a second. The distinct-keys simulation refuses to run |
+
+A live run calls the real providers. The cache and the provider limits keep that to a handful of requests when the scenarios use ASELS and THYAO, but a large `-Dusers` is cut down to the cap. Do not point a distinct-keys run at the live providers.
+
+### Settings
+
+Passed as Maven `-D` properties. An empty `users` or `duration` keeps the simulation's own default.
+
+| Property | Default | Meaning |
+|----------|---------|---------|
+| `target` | `stub` | `stub` or `live` |
+| `users` | 5000 for a stub burst, 200 a second for a stub steady run, 500 for distinct keys; 200 and 20 for the live caps | Burst size, or new users per second for the steady run |
+| `duration` | 60 seconds on `stub`, 30 seconds on `live` | Length of the steady run |
+| `baseUrl` | `http://127.0.0.1:8081` | The MCP server |
+| `stubLatency` | `200` | Milliseconds the stub waits before each response |
+
+### Simulations
+
+| Simulation | What it sends | What it checks |
+|------------|---------------|----------------|
+| `SameKeyBurstSimulation` | `users` callers send `getQuote ASELS` at the same moment | No failed requests, and at most 2 requests leave for the provider |
+| `MixedSteadySimulation` | A steady mix of `findSymbol "turk hava"`, `getQuote ASELS,THYAO`, and `getHistory ASELS 1d` | No failed requests, p95 under 5 s on the stub (15 s live), p99 under 15 s on the stub (30 s live). It prints how many callers the cache answered |
+| `DistinctKeysSimulation` | 500 different searches, stub only, one `X-User-Id` | No failed HTTP requests. Provider requests stay within the 30-a-minute caller limit. "Too many data requests" is expected for the rest and is not a defect |
+
+The server keeps Tomcat's defaults: 200 request threads and an accept queue of 100. The load-test scripts do not change those. A same-key burst of 5,000 connections at once is larger than that queue. The operating system refuses the connections the acceptor has not taken, and Gatling's connect timeout is 10 seconds, so a connection still waiting to be accepted fails before the 120-second request timeout starts. A run on 2026-12-14 with the defaults showed the split: 2,576 of 5,000 `initialize` calls connected, 1,827 were refused, and 597 timed out at 10 seconds. The 2,424 that never connected also failed `initialized` and `getQuote`, because no `Mcp-Session-Id` was saved. The cache still held: one request left for the provider, and the stub received that one. The zero-failure assertion failed on the refused connections, not on a provider storm.
+
+A run that must finish with no failed requests has to arrive slowly enough for that queue. Twenty callers at once did. A short ramp does too, and the cache still answers ASELS from the one load for the rest of its 60 seconds. Raising the accept queue or the thread count would hide this limit, so the test leaves both at the defaults.
+
+### Maven Commands
+
+Start the server yourself, then run Gatling against it. For the stub, the server must use the stub URLs, and the simulation starts the stub before the first user:
+
+```bash
+java -jar spring-boot-ai-stock-mcp-server/target/spring-boot-ai-stock-mcp-server-0.0.1-SNAPSHOT.jar --stocks.trading-view-url=http://127.0.0.1:9090 --stocks.yahoo-url=http://127.0.0.1:9090
+```
+
+```bash
+./mvnw -pl spring-boot-ai-stock-mcp-server-load-test gatling:test -Dgatling.simulationClass=org.example.stock.loadtest.SameKeyBurstSimulation -Dtarget=stub -Dusers=5000
+```
+
+```bash
+./mvnw -pl spring-boot-ai-stock-mcp-server-load-test gatling:test -Dgatling.simulationClass=org.example.stock.loadtest.MixedSteadySimulation -Dtarget=stub -Dusers=200 -Dduration=60
+```
+
+```bash
+./mvnw -pl spring-boot-ai-stock-mcp-server-load-test gatling:test -Dgatling.simulationClass=org.example.stock.loadtest.DistinctKeysSimulation -Dtarget=stub -Dusers=500
+```
+
+For a live run, start the server with no extra arguments. Then:
+
+```bash
+./mvnw -pl spring-boot-ai-stock-mcp-server-load-test gatling:test -Dgatling.simulationClass=org.example.stock.loadtest.SameKeyBurstSimulation -Dtarget=live -Dusers=200
+```
+
+```bash
+./mvnw -pl spring-boot-ai-stock-mcp-server-load-test gatling:test -Dgatling.simulationClass=org.example.stock.loadtest.MixedSteadySimulation -Dtarget=live -Dusers=20 -Dduration=30
+```
+
+On Windows, `.\mvnw.cmd` replaces `./mvnw`.
+
+### One Command
+
+[`load-test.ps1`](load-test.ps1) and [`load-test.sh`](load-test.sh) build the jar if it is missing, start the server on Tomcat's default thread pool and accept queue, run one simulation, stop the server, and print the report path.
+
+Run these from the repository root. Each command starts the server, runs that one simulation, and stops the server.
+
+```powershell
+.\load-test.ps1 -Target stub -Simulation SameKeyBurst
+.\load-test.ps1 -Target stub -Simulation MixedSteady
+.\load-test.ps1 -Target stub -Simulation DistinctKeys
+.\load-test.ps1 -Target live -Simulation SameKeyBurst -Users 50
+```
+
+`cmd.exe` does not run a `.ps1` file. When PowerShell refuses scripts, this form allows that one command. The comment on each line is what the run is for.
+
+```powershell
+# 5,000 callers ask for ASELS at once against the stub. The cache should make one provider request. The accept queue refuses part of this burst.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target stub -Simulation SameKeyBurst
+
+# 200 callers a second for 60 seconds, a mix of findSymbol, getQuote, and getHistory. The cache answers after the first miss of each key.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target stub -Simulation MixedSteady
+
+# 500 different searches from one caller. Provider requests stay within 30 a minute. The rest are the tool error, not a failed HTTP request.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target stub -Simulation DistinctKeys
+
+# 50 callers ask for ASELS against the live TradingView and Yahoo endpoints.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target live -Simulation SameKeyBurst -Users 50
+```
+
+#### Bash
+
+[`load-test.sh`](load-test.sh) is for bash, including Git Bash on Windows, Linux, and macOS. It does the same work as `load-test.ps1`: build the jar when it is missing, start the server, run one simulation, stop the server, and print the report path. The comment on each line is what the run is for.
+
+```bash
+# 5,000 callers ask for ASELS at once against the stub. The cache should make one provider request. The accept queue refuses part of this burst.
+./load-test.sh -Target stub -Simulation SameKeyBurst
+
+# 200 callers a second for 60 seconds, a mix of findSymbol, getQuote, and getHistory. The cache answers after the first miss of each key.
+./load-test.sh -Target stub -Simulation MixedSteady
+
+# 500 different searches from one caller. Provider requests stay within 30 a minute. The rest are the tool error, not a failed HTTP request.
+./load-test.sh -Target stub -Simulation DistinctKeys
+
+# 50 callers ask for ASELS against the live TradingView and Yahoo endpoints.
+./load-test.sh -Target live -Simulation SameKeyBurst -Users 50
+```
+
+### A Short Smoke Run
+
+This run checks the script, the Gatling plugin, the stub, and the shared cache load without the 5,000-user default. Twenty callers ask for ASELS at the same moment. The server is pointed at the local stub, so TradingView and Yahoo are not called. A pass is no failed Gatling requests and one provider request for the whole burst.
+
+`cmd.exe` does not run a `.ps1` file. PowerShell on this machine also refuses a script until the execution policy allows that one command. Run it from the repository root:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target stub -Simulation SameKeyBurst -Users 20
+```
+
+A run on 2026-12-14 with Gatling plugin 4.16.3 finished in 22 seconds:
+
+```text
+20 callers asked for ASELS: 1 request(s) left the server for a provider, and the stub received 1.
+Global: count of failed events is 0.0 : true (actual : 0.0)
+BUILD SUCCESS
+```
+
+![Same-key burst of 20 callers: 60 requests, all of them OK, and none in the failed range](docs/gatling-same-key-burst.png)
+
+The report from that run is `spring-boot-ai-stock-mcp-server-load-test/target/gatling/samekeyburstsimulation-20261214084609620/index.html`. The same command with no `-Users` uses the 5,000-user default. That default is the capacity run described above: the cache still makes one provider request, and the zero-failure assertion fails because the accept queue refuses part of the burst.
+
+### The Report And The Provider Count
+
+Gatling writes an HTML report to `spring-boot-ai-stock-mcp-server-load-test/target/gatling/<simulation>-<timestamp>/index.html`. The global section has the response-time percentiles and the failed-request count.
+
+At the end of the run the simulation prints how many requests left the server for a provider. That is the difference in the Actuator meter `http.client.requests` from before the first user to after the last one. On a stub run it also prints how many requests the stub received. A same-key burst should show 1, or 2 if the one retry ran. The calls above that were answered from the cache.
 
 ## Architecture Decision Records
 
@@ -1514,3 +1683,4 @@ An architecture decision record (ADR) explains why a design choice was made: the
 | [4](docs/adr/0004-bound-each-ask.md) | One ask is bounded by tool-call limits, 30-second model calls, and a 60-second deadline | Accepted | 2026-12-09 |
 | [5](docs/adr/0005-model-token-prices-in-configuration.md) | Model token prices are properties in `application.properties`, not Java code, and a missing price only drops the cost | Accepted | 2026-12-10 |
 | [6](docs/adr/0006-bounded-shared-load-cache.md) | The MCP server caches expire, keep at most 1000 entries each, share one provider load per key, and do not keep failures | Accepted | 2026-12-11 |
+| [7](docs/adr/0007-gatling-load-test-with-stub-provider.md) | The MCP server load test is Gatling in its own module, with a JDK stub for high load and small capped runs against the live providers | Accepted | 2026-12-14 |

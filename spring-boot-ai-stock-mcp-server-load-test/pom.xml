@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<parent>
+		<groupId>org.example</groupId>
+		<artifactId>spring-boot-ai-stock-mcp</artifactId>
+		<version>0.0.1-SNAPSHOT</version>
+	</parent>
+	<artifactId>spring-boot-ai-stock-mcp-server-load-test</artifactId>
+	<name>spring-boot-ai-stock-mcp-server-load-test</name>
+	<description>Gatling load tests for one MCP server instance, against a local stub provider or the live TradingView and Yahoo endpoints</description>
+
+	<properties>
+		<!-- Gatling 3.14 is the 3.x line that runs on Java 25. The plugin only launches the simulation;
+		     Maven's compiler builds it, because Gatling's own compiler does not accept Java 25 source. -->
+		<gatling.version>3.14.6</gatling.version>
+		<gatling-maven-plugin.version>4.16.3</gatling-maven-plugin.version>
+		<target>stub</target>
+		<baseUrl>http://127.0.0.1:8081</baseUrl>
+		<stubLatency>200</stubLatency>
+		<users></users>
+		<duration></duration>
+	</properties>
+
+	<dependencies>
+		<dependency>
+			<groupId>io.gatling.highcharts</groupId>
+			<artifactId>gatling-charts-highcharts</artifactId>
+			<version>${gatling.version}</version>
+			<scope>test</scope>
+		</dependency>
+	</dependencies>
+
+	<build>
+		<testResources>
+			<testResource>
+				<directory>src/test/resources</directory>
+			</testResource>
+			<testResource>
+				<directory>../spring-boot-ai-stock-mcp-server/src/test/resources/recorded</directory>
+				<targetPath>recorded</targetPath>
+			</testResource>
+		</testResources>
+		<plugins>
+			<plugin>
+				<groupId>io.gatling</groupId>
+				<artifactId>gatling-maven-plugin</artifactId>
+				<version>${gatling-maven-plugin.version}</version>
+				<configuration>
+					<simulationClass>${gatling.simulationClass}</simulationClass>
+					<disableCompiler>true</disableCompiler>
+					<jvmArgs>
+						<jvmArg>-Dtarget=${target}</jvmArg>
+						<jvmArg>-DbaseUrl=${baseUrl}</jvmArg>
+						<jvmArg>-DstubLatency=${stubLatency}</jvmArg>
+						<jvmArg>-Dusers=${users}</jvmArg>
+						<jvmArg>-Dduration=${duration}</jvmArg>
+					</jvmArgs>
+				</configuration>
+			</plugin>
+		</plugins>
+	</build>
+</project>

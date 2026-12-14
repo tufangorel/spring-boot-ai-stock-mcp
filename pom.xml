@@ -18,6 +18,7 @@
 	<modules>
 		<module>spring-boot-ai-stock-mcp-server</module>
 		<module>spring-boot-ai-stock-agent</module>
+		<module>spring-boot-ai-stock-mcp-server-load-test</module>
 	</modules>
 
 	<properties>

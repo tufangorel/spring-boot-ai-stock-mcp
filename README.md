@@ -68,6 +68,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - [Stock Agent Guardrail](#stock-agent-guardrail)
 - [Stock Agent Allowed MCP Tools List](#stock-agent-allowed-mcp-tools-list)
 - [Stock Agent Ask Limits](#stock-agent-ask-limits)
+- [Stock Agent Graceful Shutdown](#stock-agent-graceful-shutdown)
 - [Stock Agent Trace Id Header](#stock-agent-trace-id-header)
 - [Stock Agent User Rate Limit](#stock-agent-user-rate-limit)
 - [Stock Agent Observability](#stock-agent-observability)
@@ -286,6 +287,8 @@ java -DAI_PROVIDER=anthropic -DANTHROPIC_API_KEY=sk-ant-... -DANTHROPIC_MODEL=cl
 | `STOCKS_PROVIDER_PERMITS_IN_FLIGHT` | `4` | server: provider requests that may run at the same time |
 | `STOCKS_CACHE_MAX_ENTRIES` | `1000` | server: the most entries each of the quote, symbol search and history caches keeps (see [MCP Server Cache](#mcp-server-cache)) |
 | `STOCKS_ASK_DEADLINE` | `60s` | agent: how long one ask may take before its next model round is refused with HTTP 504 (see [Stock Agent Ask Limits](#stock-agent-ask-limits)) |
+| `SERVER_SHUTDOWN` | `graceful` | agent: Tomcat stops accepting new asks and lets one that is already running finish (see [Stock Agent Graceful Shutdown](#stock-agent-graceful-shutdown)) |
+| `SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE` | `140s` | agent: how long that wait lasts (see [Stock Agent Graceful Shutdown](#stock-agent-graceful-shutdown)) |
 | `stocks.model-prices[<model id>].input-per-million`, `stocks.model-prices[<model id>].output-per-million` | `gpt-6.1-sol` 2 and 10, `claude-fable-5-2` 8 and 40 | agent: list prices in US dollars per million tokens for the logged cost. Set them in `application.properties`, on the `java -jar` command line, or with `SPRING_APPLICATION_JSON`, because a plain environment variable cannot keep the dots in a model id (see [Setting A Model Price When Starting The Agent](#setting-a-model-price-when-starting-the-agent)) |
 
 The MCP endpoint has no authentication, so the server listens on `127.0.0.1` only. Set `SERVER_ADDRESS` only if you put authentication in front of it.
@@ -1315,6 +1318,33 @@ Spring AI does not throw when a tool limit is reached. Its loop ends with a resp
 
 `AskDeadlineAdvisor` runs inside the loop, one place after Spring AI's `ToolCallingAdvisor`, like `ToolOrderAdvisor`. `StockAgent.ask` sets the deadline when the model is first called, and the advisor checks it before every model round. It cannot stop a model call or an MCP call that is already running, so the longest ask is the deadline plus one model call with its retry and one MCP call. The client may already have disconnected; the agent still stops at the next round.
 
+## Stock Agent Graceful Shutdown
+
+Spring Boot's default shutdown is immediate, and its default grace period is 30 seconds. An ask can still be inside a model HTTP call at that moment, because `AskDeadlineAdvisor` does not interrupt a round that has already started. Closing then drops the client instead of returning 200, 502, or 504. The agent sets `server.shutdown=graceful`, so Tomcat stops accepting new connections and waits for the ask that is already running. The grace period stays open until that round, and one MCP call, can finish. The reasons and the alternatives are in [ADR 8](docs/adr/0008-graceful-shutdown-for-an-in-flight-ask.md).
+
+The wait is the longest ask from [Stock Agent Ask Limits](#stock-agent-ask-limits):
+
+- 60 seconds, `stocks.ask-deadline`, before the next model round is refused
+- 30 seconds per model HTTP call, tried once more, so 60 seconds for the round already running (`spring.ai.openai.timeout` and `spring.ai.anthropic.timeout`, `max-retries=1`)
+- 20 seconds, `spring.ai.mcp.client.request-timeout`, for one MCP call in that round
+- 140 seconds total, `spring.lifecycle.timeout-per-shutdown-phase`
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Tomcat
+    participant Ask as StockAgent
+    participant Model
+    Client->>Tomcat: POST /api/stocks/ask
+    Tomcat->>Ask: servlet thread
+    Ask->>Model: model round already running
+    Note over Tomcat: SIGTERM pauses the connector
+    Client--xTomcat: new ask is not accepted
+    Model-->>Ask: round finishes
+    Ask-->>Client: 200, 502, or 504
+    Note over Tomcat: context closes MCP client and flushes traces
+```
+
 ## Stock Agent Trace Id Header
 
 Every `POST /api/stocks/ask` requires `X-User-Id` and receives one trace id and one span id before the question is checked. The trace id names that ask. The span id names the ask span. Both are returned on the response as `X-Trace-Id` and `X-Span-Id`, including HTTP 400 and HTTP 502. A value sent by the caller under those names is ignored, and the response has no `X-Request-Id`.
@@ -1684,3 +1714,4 @@ An architecture decision record (ADR) explains why a design choice was made: the
 | [5](docs/adr/0005-model-token-prices-in-configuration.md) | Model token prices are properties in `application.properties`, not Java code, and a missing price only drops the cost | Accepted | 2026-12-10 |
 | [6](docs/adr/0006-bounded-shared-load-cache.md) | The MCP server caches expire, keep at most 1000 entries each, share one provider load per key, and do not keep failures | Accepted | 2026-12-11 |
 | [7](docs/adr/0007-gatling-load-test-with-stub-provider.md) | The MCP server load test is Gatling in its own module, with a JDK stub for high load and small capped runs against the live providers | Accepted | 2026-12-14 |
+| [8](docs/adr/0008-graceful-shutdown-for-an-in-flight-ask.md) | The agent shuts down gracefully and waits 140 seconds, the longest in-flight ask, before it drops a model round that has already started | Accepted | 2026-12-15 |

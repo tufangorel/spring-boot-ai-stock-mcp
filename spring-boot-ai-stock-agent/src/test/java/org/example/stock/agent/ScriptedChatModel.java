@@ -4,6 +4,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -31,12 +32,24 @@ class ScriptedChatModel implements ChatModel {
 
 	private int calls;
 
+	private volatile CountDownLatch entered;
+
+	private volatile CountDownLatch release;
+
 	ScriptedChatModel script(AssistantMessage... script) {
 		replies.clear();
 		replies.addAll(List.of(script));
 		prompts.clear();
 		failure = null;
+		entered = null;
+		release = null;
 		return this;
+	}
+
+	/** The next call waits after signaling {@code entered}, until {@code release} or an interrupt. */
+	void hold(CountDownLatch entered, CountDownLatch release) {
+		this.entered = entered;
+		this.release = release;
 	}
 
 	ScriptedChatModel failWith(RuntimeException failure) {
@@ -58,6 +71,7 @@ class ScriptedChatModel implements ChatModel {
 
 	@Override
 	public ChatResponse call(Prompt prompt) {
+		waitForRelease();
 		Prompt current = prompt;
 		while (true) {
 			prompts.add(current);
@@ -86,6 +100,21 @@ class ScriptedChatModel implements ChatModel {
 
 	List<Prompt> prompts() {
 		return prompts;
+	}
+
+	private void waitForRelease() {
+		CountDownLatch started = entered;
+		CountDownLatch gate = release;
+		if (started == null || gate == null) {
+			return;
+		}
+		started.countDown();
+		try {
+			gate.await();
+		}
+		catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+		}
 	}
 
 }

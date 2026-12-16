@@ -1,6 +1,6 @@
 # 6. MCP Server Cache Is Bounded And Shares One Load Per Key
 
-- Status: Accepted
+- Status: Accepted; its rule that a not-found ticker is not kept is superseded by ADR 9
 - Date: 2026-12-11
 
 ## Context

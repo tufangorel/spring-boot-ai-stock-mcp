@@ -13,7 +13,12 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param providerPermitsPerMinute provider requests one {@code X-User-Id} may cause in a minute
  * @param providerPermitsPerMinuteTotal provider requests every caller together may cause in a minute
  * @param providerPermitsInFlight provider requests that may run at the same time
- * @param cacheMaxEntries the most entries each of the quote, symbol search, and history caches keeps
+ * @param cacheMaxEntries the most entries each of the quote, symbol search, and history caches keeps, and the most
+ * tickers remembered as not found
+ * @param listingRefresh how long to wait after one Borsa Istanbul listing load before the next
+ * @param listingMaxTickers how many ticker names to ask TradingView for in one listing page
+ * @param notFoundTtl how long a ticker Yahoo reported as unknown is answered without calling a provider again
+ * @param listingRefreshEnabled whether the server loads the Borsa Istanbul listing on a schedule
  */
 @ConfigurationProperties("stocks")
 public record StockProperties(
@@ -32,13 +37,17 @@ public record StockProperties(
 		@DefaultValue("30") int providerPermitsPerMinute,
 		@DefaultValue("60") int providerPermitsPerMinuteTotal,
 		@DefaultValue("4") int providerPermitsInFlight,
-		@DefaultValue("1000") int cacheMaxEntries) {
+		@DefaultValue("1000") int cacheMaxEntries,
+		@DefaultValue("6h") Duration listingRefresh,
+		@DefaultValue("5000") int listingMaxTickers,
+		@DefaultValue("10m") Duration notFoundTtl,
+		@DefaultValue("true") boolean listingRefreshEnabled) {
 
 	public static StockProperties defaults() {
 		return new StockProperties(Duration.ofSeconds(60), Duration.ofSeconds(3), Duration.ofSeconds(5),
 				"https://scanner.tradingview.com", "https://query1.finance.yahoo.com",
 				"Mozilla/5.0 (compatible; spring-boot-ai-stock-mcp-server)", 15, 10, 5, 120, true, 4000, 30, 60, 4,
-				1000);
+				1000, Duration.ofHours(6), 5000, Duration.ofMinutes(10), true);
 	}
 
 }

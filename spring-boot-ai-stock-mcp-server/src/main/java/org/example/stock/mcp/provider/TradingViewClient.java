@@ -1,8 +1,11 @@
 package org.example.stock.mcp.provider;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -71,6 +74,32 @@ public class TradingViewClient {
 			}
 		}
 		return matches;
+	}
+
+	/**
+	 * The tickers TradingView currently lists for Borsa Istanbul, and the total it reported. The names are the
+	 * {@code name} column only, so this is one page rather than a quote.
+	 * @param max how many rows to ask for, starting at the first
+	 */
+	public Listing listedTickers(int max) {
+		JsonNode response = scan(Map.of("columns", List.of("name"), "range", List.of(0, max)));
+		Set<String> tickers = new LinkedHashSet<>();
+		for (JsonNode row : response.path("data")) {
+			String name = Json.text(row.path("d").path(0));
+			if (name != null) {
+				tickers.add(name.toUpperCase(Locale.ROOT));
+			}
+		}
+		Long total = Json.whole(response.get("totalCount"));
+		int totalCount = total == null ? tickers.size() + 1 : Math.toIntExact(total);
+		return new Listing(Set.copyOf(tickers), totalCount);
+	}
+
+	/**
+	 * @param tickers the ticker names in the page
+	 * @param totalCount how many names TradingView says the market has; larger than {@code tickers} means the page was cut off
+	 */
+	public record Listing(Set<String> tickers, int totalCount) {
 	}
 
 	/**

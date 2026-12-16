@@ -7,6 +7,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import org.apache.commons.logging.Log;
@@ -28,6 +29,8 @@ import org.springframework.web.client.RestClientException;
  * so that the Yahoo fallback is not delayed. Every request that leaves the server goes through {@link ProviderBudget}
  * for the caller that asked; a cached answer or a rejected argument spends nothing. When callers miss the cache for
  * the same key at once, only the first one calls the provider, and the others wait for its answer and spend nothing.
+ * A ticker that is not on a loaded Borsa Istanbul listing, or that was reported unknown within the not-found memory,
+ * is answered before the cache and spends no permit.
  */
 @Service
 public class QuoteService {
@@ -59,6 +62,10 @@ public class QuoteService {
 
 	private final StockProperties properties;
 
+	private final ListedTickers listedTickers;
+
+	private final NotFoundTickers notFoundTickers;
+
 	private final SharedLoadCache<String, Quote> quotes;
 
 	private final SharedLoadCache<String, SymbolMatches> searches;
@@ -66,13 +73,16 @@ public class QuoteService {
 	private final SharedLoadCache<String, History> histories;
 
 	public QuoteService(TradingViewClient tradingView, YahooClient yahoo, ProviderRetry providerRetry,
-			ProviderBudget budget, MarketClock marketClock, StockProperties properties, Clock clock) {
+			ProviderBudget budget, MarketClock marketClock, StockProperties properties, ListedTickers listedTickers,
+			NotFoundTickers notFoundTickers, Clock clock) {
 		this.tradingView = tradingView;
 		this.yahoo = yahoo;
 		this.providerRetry = providerRetry;
 		this.budget = budget;
 		this.marketClock = marketClock;
 		this.properties = properties;
+		this.listedTickers = listedTickers;
+		this.notFoundTickers = notFoundTickers;
 		this.quotes = new SharedLoadCache<>(clock, properties.cacheTtl(), properties.cacheMaxEntries());
 		this.searches = new SharedLoadCache<>(clock, properties.cacheTtl(), properties.cacheMaxEntries());
 		this.histories = new SharedLoadCache<>(clock, properties.cacheTtl(), properties.cacheMaxEntries());
@@ -104,7 +114,13 @@ public class QuoteService {
 		if (tickers.isEmpty() || tickers.size() > properties.maxSymbols()) {
 			throw new IllegalArgumentException("Ask for 1 to " + properties.maxSymbols() + " tickers at a time.");
 		}
-		Map<String, Quote> found = quotes.getAll(tickers, missing -> fetch(caller, missing));
+		Set<String> open = new LinkedHashSet<>();
+		for (String ticker : tickers) {
+			if (!listedTickers.isUnlisted(ticker) && !notFoundTickers.remembers(ticker)) {
+				open.add(ticker);
+			}
+		}
+		Map<String, Quote> found = open.isEmpty() ? Map.of() : quotes.getAll(open, missing -> fetch(caller, missing));
 		List<Quote> ordered = new ArrayList<>();
 		List<String> notFound = new ArrayList<>();
 		for (String ticker : tickers) {
@@ -130,17 +146,27 @@ public class QuoteService {
 			throw new IllegalArgumentException("Interval \"" + chosen + "\" does not fit range " + range
 					+ ". Use one of " + String.join(", ", allowed) + ".");
 		}
+		if (listedTickers.isUnlisted(ticker) || notFoundTickers.remembers(ticker)) {
+			throw missing(ticker);
+		}
 		return histories.get(ticker + "|" + range + "|" + chosen, () -> {
 			try {
 				return budget.call(caller, () -> providerRetry.execute("Yahoo history",
 						() -> yahoo.history(ticker, range, chosen, properties.maxCandles())))
-						.orElseThrow(() -> new IllegalArgumentException("No Borsa Istanbul stock has the ticker "
-								+ ticker + ". Use findSymbol to look it up by company name."));
+						.orElseThrow(() -> {
+							notFoundTickers.remember(ticker);
+							return missing(ticker);
+						});
 			}
 			catch (RestClientException ex) {
 				throw unavailable("Price history is unavailable", ex);
 			}
 		});
+	}
+
+	private static IllegalArgumentException missing(String ticker) {
+		return new IllegalArgumentException("No Borsa Istanbul stock has the ticker " + ticker
+				+ ". Use findSymbol to look it up by company name.");
 	}
 
 	private Map<String, Quote> fetch(String caller, List<String> tickers) {
@@ -161,8 +187,14 @@ public class QuoteService {
 				continue;
 			}
 			try {
-				budget.call(caller, () -> providerRetry.execute("Yahoo quote", () -> yahoo.quote(ticker, marketOpen)))
-						.ifPresent(quote -> fetched.put(ticker, quote));
+				Optional<Quote> quote = budget.call(caller,
+						() -> providerRetry.execute("Yahoo quote", () -> yahoo.quote(ticker, marketOpen)));
+				if (quote.isPresent()) {
+					fetched.put(ticker, quote.get());
+				}
+				else {
+					notFoundTickers.remember(ticker);
+				}
 			}
 			catch (RestClientException ex) {
 				if (tradingViewFailure != null) {

@@ -54,6 +54,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - [Keeping The Answer Honest](#keeping-the-answer-honest)
 - [Limits](#limits)
 - [MCP Server Cache](#mcp-server-cache)
+- [Tickers Not Listed On Borsa Istanbul](#tickers-not-listed-on-borsa-istanbul)
 - [Stock Data Provider Retry Mechanism Implementation](#stock-data-provider-retry-mechanism-implementation)
 - [Using The MCP Server From Cursor](#using-the-mcp-server-from-cursor)
 - [MCP Server Observability](#mcp-server-observability)
@@ -164,7 +165,7 @@ Tickers can be written as `asels`, `ASELS.IS` or `BIST:ASELS`. Each quote has it
 | `1y` | `1wk`, `1d`, `1mo` |
 | `5y` | `1mo`, `1wk` |
 
-Invalid input, such as an unknown range, comes back as an MCP tool error with a message the model can act on. A tool argument whose letters are not English or Turkish is the tool error `The text must be in English or Turkish.` `findSymbol` accepts a company name or a ticker, such as `aselsan` or `turk hava`, and rejects a question with `Give a company name or ticker, not a question.` `getQuote` and `getHistory` still accept only a ticker.
+Invalid input, such as an unknown range, comes back as an MCP tool error with a message the model can act on. A tool argument whose letters are not English or Turkish is the tool error `The text must be in English or Turkish.` `findSymbol` accepts a company name or a ticker, such as `aselsan` or `turk hava`, and rejects a question with `Give a company name or ticker, not a question.` `getQuote` and `getHistory` still accept only a ticker. A ticker that Borsa Istanbul does not list, such as `AAPL`, is answered immediately once a complete listing is loaded: `getQuote` puts it in `notFound` and `getHistory` returns the existing not-found tool error. Neither call asks TradingView or Yahoo, and neither spends a provider permit. Until that listing has loaded, the call goes to the providers as it does today. See [Tickers Not Listed On Borsa Istanbul](#tickers-not-listed-on-borsa-istanbul).
 
 ```mermaid
 flowchart TD
@@ -175,7 +176,9 @@ flowchart TD
     Lookup -->|yes| Find["TradingView search"]
     Letters -->|yes| Ticker{"getQuote or getHistory ticker"}
     Ticker -->|no| TickerError["Existing not-a-ticker tool error"]
-    Ticker -->|yes| Provider["TradingView quote or Yahoo history"]
+    Ticker -->|yes| Listed{"On the loaded Borsa Istanbul list, or no list yet"}
+    Listed -->|unlisted or remembered unknown| Immediate["notFound or the existing not-found error, no provider call"]
+    Listed -->|otherwise| Provider["TradingView quote or Yahoo history"]
 ```
 
 A valid lookup is a `findSymbol` call with a company name. The server searches TradingView and returns the matches as text:
@@ -285,7 +288,11 @@ java -DAI_PROVIDER=anthropic -DANTHROPIC_API_KEY=sk-ant-... -DANTHROPIC_MODEL=cl
 | `STOCKS_PROVIDER_PERMITS_PER_MINUTE` | `30` | server: provider requests one `X-User-Id` may cause in a minute |
 | `STOCKS_PROVIDER_PERMITS_PER_MINUTE_TOTAL` | `60` | server: provider requests all callers together may cause in a minute |
 | `STOCKS_PROVIDER_PERMITS_IN_FLIGHT` | `4` | server: provider requests that may run at the same time |
-| `STOCKS_CACHE_MAX_ENTRIES` | `1000` | server: the most entries each of the quote, symbol search and history caches keeps (see [MCP Server Cache](#mcp-server-cache)) |
+| `STOCKS_CACHE_MAX_ENTRIES` | `1000` | server: the most entries each of the quote, symbol search and history caches keeps, and the most tickers remembered as not found (see [MCP Server Cache](#mcp-server-cache)) |
+| `STOCKS_LISTING_REFRESH` | `6h` | server: how long to wait after one Borsa Istanbul listing load before the next (see [Tickers Not Listed On Borsa Istanbul](#tickers-not-listed-on-borsa-istanbul)) |
+| `STOCKS_LISTING_MAX_TICKERS` | `5000` | server: how many ticker names to ask TradingView for in one listing page |
+| `STOCKS_NOT_FOUND_TTL` | `10m` | server: how long a ticker Yahoo reported as unknown is answered without calling a provider again |
+| `STOCKS_LISTING_REFRESH_ENABLED` | `true` | server: whether the listing is loaded on a schedule. Tests set it to `false` |
 | `STOCKS_ASK_DEADLINE` | `60s` | agent: how long one ask may take before its next model round is refused with HTTP 504 (see [Stock Agent Ask Limits](#stock-agent-ask-limits)) |
 | `SERVER_SHUTDOWN` | `graceful` | agent: Tomcat stops accepting new asks and lets one that is already running finish (see [Stock Agent Graceful Shutdown](#stock-agent-graceful-shutdown)) |
 | `SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE` | `140s` | agent: how long that wait lasts (see [Stock Agent Graceful Shutdown](#stock-agent-graceful-shutdown)) |
@@ -526,10 +533,34 @@ flowchart TD
 ```
 
 - **One load per key.** When several callers miss the same key at once, the first one calls the provider on its own request thread, and the others wait for its answer. Only the first caller spends a provider permit. Its `X-User-Id` and its tool span stay with the provider call. `getQuote` sends the tickers no other caller is loading in one TradingView batch and waits for the rest.
-- **Failures are not cached.** A provider failure, a refused permit, and a ticker no provider knows are not stored, so the next call asks again. Every caller that waited for a failed load gets the same tool error as the caller that ran it. An accepted search with no matches is stored like any other answer.
+- **Failures are not cached.** A provider failure and a refused permit are not stored, so the next call asks again. A ticker Yahoo reports as unknown is remembered for `stocks.not-found-ttl` (10 minutes) and is not asked again in that time. Every caller that waited for a failed load gets the same tool error as the caller that ran it. An accepted search with no matches is stored like any other answer.
 - **Logging.** Caffeine would log every failed load as a WARNING with a stack trace. The tool error already reports it, so `logging.level.com.github.benmanes.caffeine.cache.LocalAsyncCache` is `error`.
 
-The reasons and the alternatives are in [ADR 6](docs/adr/0006-bounded-shared-load-cache.md).
+The reasons and the alternatives are in [ADR 6](docs/adr/0006-bounded-shared-load-cache.md). A real not-found is the exception to that rule, and a ticker that is not on the loaded listing is answered before the cache; both are [ADR 9](docs/adr/0009-reject-unlisted-bist-tickers.md).
+
+### Tickers Not Listed On Borsa Istanbul
+
+A ticker such as `AAPL` passes the ticker check, because it has the shape of a Borsa Istanbul symbol, and then Yahoo is asked for `AAPL.IS`. That symbol does not exist. Before this gate every such call spent a TradingView request and a Yahoo fallback for `getQuote`, or one Yahoo request for `getHistory`, and the miss was not remembered, so the next call spent them again.
+
+The server keeps one in-memory listing of Borsa Istanbul tickers. `ListingSchedule` asks TradingView for it when the process starts and again every `stocks.listing-refresh` (6 hours), on the scheduler thread, without spending a caller's provider permit. Health can report `UP` before the first list arrives. Until a complete list is installed, requests behave as they do today.
+
+`ListedTickers` replaces its snapshot only when TradingView returns every name it reported. A failed refresh, an empty page, or a page whose `totalCount` is larger than the rows returned keeps the previous snapshot, so a cut-off page never causes a listed ticker to be rejected. With no snapshot, nothing is treated as unlisted.
+
+`getQuote` and `getHistory` check that snapshot, and the not-found memory, after the ticker is normalized and before the shared cache. An unlisted or remembered ticker goes straight to `notFound`, or to the existing history sentence `No Borsa Istanbul stock has the ticker X. Use findSymbol to look it up by company name.` If every ticker in a `getQuote` is gated, no provider is called and no permit is spent. `findSymbol` is not gated.
+
+A Yahoo quote or history that comes back empty (HTTP 404 or no result) is remembered in `NotFoundTickers` for `stocks.not-found-ttl` (10 minutes), capped by `stocks.cache-max-entries`. A timeout, any other provider failure, and a refused permit are not remembered. The tool messages and the result shapes stay the same.
+
+```mermaid
+flowchart TD
+    Call["getQuote or getHistory"] --> Normalize["Symbols.normalize"]
+    Normalize --> Listed{"ListedTickers: list loaded and ticker absent?"}
+    Listed -->|yes| Answer["notFound or the existing not-found error, no provider call"]
+    Listed -->|"no, or no list"| Remembered{"NotFoundTickers: remembered recently?"}
+    Remembered -->|yes| Answer
+    Remembered -->|no| Cache["SharedLoadCache and providers as today"]
+    Cache -->|"Yahoo returned empty"| Remember["NotFoundTickers.remember"]
+    Scheduler["Refresh at startup, then every listing-refresh"] --> Listed
+```
 
 ## Stock Data Provider Retry Mechanism Implementation
 
@@ -778,10 +809,10 @@ There is no servlet filter on the server. `StockConfig` gives the WebMvc transpo
 Only a request that is about to leave the server is counted:
 
 - `findSymbol`: one for the TradingView search
-- `getQuote`: one for the TradingView batch of the tickers that are not cached, plus one for each Yahoo fallback
-- `getHistory`: one for the Yahoo history request
+- `getQuote`: one for the TradingView batch of the tickers that are not cached, not unlisted, and not remembered as unknown, plus one for each Yahoo fallback
+- `getHistory`: one for the Yahoo history request, unless the ticker is unlisted or remembered as unknown
 
-A cache hit, a question or another language rejected by the tool, and a bad ticker, range or interval spend nothing. The 60-second caches still answer first, so a repeated question inside that minute is free. Identical requests that miss the cache at the same moment share one provider call, and only the caller that makes it spends a permit (see [MCP Server Cache](#mcp-server-cache)). The in-flight limit bounds how many different provider calls run at once.
+A cache hit, a question or another language rejected by the tool, a bad ticker, range or interval, a ticker absent from the loaded Borsa Istanbul listing, and a ticker remembered as unknown spend nothing. The 60-second caches still answer first, so a repeated question inside that minute is free. Identical requests that miss the cache at the same moment share one provider call, and only the caller that makes it spends a permit (see [MCP Server Cache](#mcp-server-cache)). The in-flight limit bounds how many different provider calls run at once.
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
@@ -1507,10 +1538,30 @@ The tests make no network calls:
 
 JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw verify` runs the unit tests and the Spring or MCP tests in one pass, so each module has one coverage result. The `eval` tag is not included. These are the totals from that run:
 
-| Module                            | What `./mvnw verify` runs                                            | Line coverage | Branch coverage |
-| --------------------------------- | -------------------------------------------------------------------- | ------------- | --------------- |
-| `spring-boot-ai-stock-mcp-server` | Unit tests and the MCP client test                                   | 99.6%         | 99.5%           |
-| `spring-boot-ai-stock-agent`      | Unit tests and the Spring context tests. The `eval` tag is excluded. | 100%          | 98.4%           |
+<table>
+  <thead>
+    <tr>
+      <th>Module</th>
+      <th>What <code>./mvnw verify</code> runs</th>
+      <th>Line coverage</th>
+      <th>Branch coverage</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>spring-boot-ai-stock-mcp-server</code></td>
+      <td>Unit tests and the MCP client test</td>
+      <td style="background-color:#ffe2b8">99.6%</td>
+      <td style="background-color:#ffe2b8">99.6%</td>
+    </tr>
+    <tr>
+      <td><code>spring-boot-ai-stock-agent</code></td>
+      <td>Unit tests and the Spring context tests. The <code>eval</code> tag is excluded.</td>
+      <td style="background-color:#c6efce">100%</td>
+      <td style="background-color:#ffe2b8">98.4%</td>
+    </tr>
+  </tbody>
+</table>
 
 The HTML report in the same directory is where a missed line can be opened.
 
@@ -1712,6 +1763,7 @@ An architecture decision record (ADR) explains why a design choice was made: the
 | [3](docs/adr/0003-mcp-server-provider-request-limits.md) | The MCP server limits TradingView and Yahoo requests per caller, per process, and in flight, and refuses with a tool error | Accepted | 2026-12-08 |
 | [4](docs/adr/0004-bound-each-ask.md) | One ask is bounded by tool-call limits, 30-second model calls, and a 60-second deadline | Accepted | 2026-12-09 |
 | [5](docs/adr/0005-model-token-prices-in-configuration.md) | Model token prices are properties in `application.properties`, not Java code, and a missing price only drops the cost | Accepted | 2026-12-10 |
-| [6](docs/adr/0006-bounded-shared-load-cache.md) | The MCP server caches expire, keep at most 1000 entries each, share one provider load per key, and do not keep failures | Accepted | 2026-12-11 |
+| [6](docs/adr/0006-bounded-shared-load-cache.md) | The MCP server caches expire, keep at most 1000 entries each, share one provider load per key, and do not keep failures | Accepted; its rule that a not-found ticker is not kept is superseded by ADR 9 | 2026-12-11 |
 | [7](docs/adr/0007-gatling-load-test-with-stub-provider.md) | The MCP server load test is Gatling in its own module, with a JDK stub for high load and small capped runs against the live providers | Accepted | 2026-12-14 |
 | [8](docs/adr/0008-graceful-shutdown-for-an-in-flight-ask.md) | The agent shuts down gracefully and waits 140 seconds, the longest in-flight ask, before it drops a model round that has already started | Accepted | 2026-12-15 |
+| [9](docs/adr/0009-reject-unlisted-bist-tickers.md) | The MCP server answers a ticker that is not on Borsa Istanbul without calling a provider, and remembers a real Yahoo not-found for 10 minutes | Accepted | 2026-12-16 |

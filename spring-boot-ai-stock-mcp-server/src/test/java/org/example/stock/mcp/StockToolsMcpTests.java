@@ -5,6 +5,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -20,6 +21,7 @@ import org.example.stock.mcp.StockData.History;
 import org.example.stock.mcp.StockData.Quote;
 import org.example.stock.mcp.StockData.SymbolMatch;
 import org.example.stock.mcp.provider.TradingViewClient;
+import org.example.stock.mcp.provider.TradingViewClient.Listing;
 import org.example.stock.mcp.provider.YahooClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,14 +45,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 /** Starts the server and talks to it the way the agent and Cursor do: as an MCP client over Streamable HTTP. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-		properties = "spring.ai.mcp.client.enabled=false")
+		properties = { "spring.ai.mcp.client.enabled=false", "stocks.listing-refresh-enabled=false" })
 @ExtendWith(OutputCaptureExtension.class)
 class StockToolsMcpTests {
 
@@ -74,6 +78,9 @@ class StockToolsMcpTests {
 
 	@Autowired
 	private MeterRegistry meterRegistry;
+
+	@Autowired
+	private ListedTickers listedTickers;
 
 	private McpSyncClient client;
 
@@ -129,6 +136,18 @@ class StockToolsMcpTests {
 		assertThat(text(result)).contains("\"symbol\":\"ASELS\"", "\"price\":330.75",
 				"\"asOf\":\"2026-11-06T15:40:11+03:00\"", "\"delayMinutes\":15", "\"source\":\"TradingView\"",
 				"\"notFound\":[\"NOPE1\"]");
+	}
+
+	@Test
+	void returnsAnUnlistedTickerAsNotFoundWithoutAProvider() {
+		given(tradingView.listedTickers(anyInt())).willReturn(new Listing(Set.of("ASELS"), 1));
+		listedTickers.refresh();
+
+		CallToolResult result = client.callTool(new CallToolRequest("getQuote", Map.of("symbols", List.of("AAPL"))));
+
+		assertThat(result.isError()).isFalse();
+		assertThat(text(result)).contains("\"quotes\":[]", "\"notFound\":[\"AAPL\"]");
+		verify(tradingView, never()).quotes(any(), anyBoolean());
 	}
 
 	@Test

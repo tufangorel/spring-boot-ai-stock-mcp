@@ -1,0 +1,8 @@
+{
+  "totalCount": 3,
+  "data": [
+    {"s": "BIST:ASELS", "d": ["ASELS"]},
+    {"s": "BIST:THYAO", "d": ["thyao"]},
+    {"s": "BIST:GARAN", "d": ["GARAN"]}
+  ]
+}

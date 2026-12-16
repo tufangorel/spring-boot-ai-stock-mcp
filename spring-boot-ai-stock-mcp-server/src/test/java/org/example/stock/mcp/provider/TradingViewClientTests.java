@@ -119,4 +119,30 @@ class TradingViewClientTests {
 		assertThat(TradingViewClient.delayMinutes(updateMode)).isEqualTo(minutes);
 	}
 
+	@Test
+	void readsTheListedTickerNamesAndTheReportedTotal() {
+		server.expect(requestTo("https://scanner.example/turkey/scan"))
+				.andExpect(method(HttpMethod.POST))
+				.andExpect(content().json("{\"columns\":[\"name\"],\"range\":[0,5000]}", true))
+				.andRespond(withSuccess(Recorded.read("tradingview-listing.json"), MediaType.APPLICATION_JSON));
+
+		TradingViewClient.Listing listing = client.listedTickers(5000);
+
+		assertThat(listing.tickers()).containsExactlyInAnyOrder("ASELS", "THYAO", "GARAN");
+		assertThat(listing.totalCount()).isEqualTo(3);
+		server.verify();
+	}
+
+	@Test
+	void skipsABlankNameAndTreatsAMissingTotalAsIncomplete() {
+		server.expect(requestTo("https://scanner.example/turkey/scan"))
+				.andRespond(withSuccess("{\"data\":[{\"d\":[\" \"]},{\"d\":[\"bimas\"]}]}",
+						MediaType.APPLICATION_JSON));
+
+		TradingViewClient.Listing listing = client.listedTickers(5000);
+
+		assertThat(listing.tickers()).containsExactly("BIMAS");
+		assertThat(listing.totalCount()).isEqualTo(2);
+	}
+
 }

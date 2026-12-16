@@ -14,8 +14,8 @@ import com.sun.net.httpserver.HttpServer;
 
 /**
  * TradingView and Yahoo, answered from the recorded responses the server tests already keep. A quote batch and a
- * symbol search are the same path; the request body tells them apart. The chart path serves a quote or a history
- * from the interval.
+ * symbol search, and a listing scan are the same path; the request body tells them apart. The chart path serves a
+ * quote or a history from the interval.
  */
 final class StubProvider {
 
@@ -34,13 +34,14 @@ final class StubProvider {
 	void start() throws IOException {
 		byte[] quotes = resource("tradingview-quotes.json");
 		byte[] search = resource("tradingview-search.json");
+		byte[] listing = resource("tradingview-listing.json");
 		byte[] quote = resource("yahoo-quote.json");
 		byte[] history = resource("yahoo-history.json");
 		threads = Executors.newVirtualThreadPerTaskExecutor();
 		server = HttpServer.create(new InetSocketAddress("127.0.0.1", LoadSettings.STUB_PORT), 0);
 		server.createContext("/turkey/scan", exchange -> {
 			String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-			respond(exchange, body.contains("\"filter\"") ? search : quotes);
+			respond(exchange, scan(body, search, listing, quotes));
 		});
 		server.createContext("/v8/finance/chart", exchange -> {
 			String query = exchange.getRequestURI().getRawQuery();
@@ -48,6 +49,16 @@ final class StubProvider {
 		});
 		server.setExecutor(threads);
 		server.start();
+	}
+
+	private static byte[] scan(String body, byte[] search, byte[] listing, byte[] quotes) {
+		if (body.contains("\"filter\"")) {
+			return search;
+		}
+		if (body.contains("\"name\"") && !body.contains("\"symbols\"")) {
+			return listing;
+		}
+		return quotes;
 	}
 
 	long requests() {

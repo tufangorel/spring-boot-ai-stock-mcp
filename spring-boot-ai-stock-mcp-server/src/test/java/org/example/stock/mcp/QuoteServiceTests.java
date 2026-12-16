@@ -8,6 +8,7 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -21,6 +22,7 @@ import org.example.stock.mcp.StockData.SymbolMatch;
 import org.example.stock.mcp.StockData.SymbolMatches;
 import org.example.stock.mcp.provider.ProviderRetry;
 import org.example.stock.mcp.provider.TradingViewClient;
+import org.example.stock.mcp.provider.TradingViewClient.Listing;
 import org.example.stock.mcp.provider.YahooClient;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -65,9 +67,17 @@ class QuoteServiceTests {
 
 	private static final String ADA = "ada";
 
-	private final QuoteService service = new QuoteService(tradingView, yahoo, providerRetry,
-			new ProviderBudget(clock, StockProperties.defaults()), new MarketClock(clock), StockProperties.defaults(),
-			clock);
+	private static final String NOT_LISTED = "No Borsa Istanbul stock has the ticker AAPL. "
+			+ "Use findSymbol to look it up by company name.";
+
+	private final ListedTickers listed = new ListedTickers(tradingView, providerRetry, StockProperties.defaults());
+
+	private final NotFoundTickers notFound = new NotFoundTickers(clock, StockProperties.defaults());
+
+	private final ProviderBudget budget = new ProviderBudget(clock, StockProperties.defaults());
+
+	private final QuoteService service = new QuoteService(tradingView, yahoo, providerRetry, budget,
+			new MarketClock(clock), StockProperties.defaults(), listed, notFound, clock);
 
 	@Test
 	void takesQuotesFromTradingViewInTheRequestedOrder() {
@@ -182,14 +192,15 @@ class QuoteServiceTests {
 	}
 
 	@Test
-	void asksAgainForATickerNoProviderFound() {
+	void remembersATickerNoProviderFound() {
 		given(tradingView.quotes(anyList(), anyBoolean())).willReturn(List.of());
 		given(yahoo.quote("NOPE1", true)).willReturn(Optional.empty());
 
 		assertThat(service.quotes(ADA, List.of("NOPE1")).notFound()).containsExactly("NOPE1");
 		assertThat(service.quotes(ADA, List.of("NOPE1")).notFound()).containsExactly("NOPE1");
 
-		verify(yahoo, times(2)).quote("NOPE1", true);
+		verify(yahoo, times(1)).quote("NOPE1", true);
+		verify(tradingView, times(1)).quotes(anyList(), anyBoolean());
 	}
 
 	@Test
@@ -354,7 +365,7 @@ class QuoteServiceTests {
 	}
 
 	@Test
-	void asksAgainAfterAnUnknownTickerOrAFailedHistory() {
+	void remembersAnUnknownHistoryAndAsksAgainAfterAFailedHistory() {
 		given(yahoo.history("NOPE1", "1d", "5m", 120)).willReturn(Optional.empty());
 		given(yahoo.history("ASELS", "1d", "5m", 120)).willThrow(timeout("Yahoo timed out"));
 
@@ -365,7 +376,7 @@ class QuoteServiceTests {
 					.withMessageStartingWith("Price history is unavailable");
 		}
 
-		verify(yahoo, times(2)).history("NOPE1", "1d", "5m", 120);
+		verify(yahoo, times(1)).history("NOPE1", "1d", "5m", 120);
 		verify(yahoo, times(2)).history("ASELS", "1d", "5m", 120);
 	}
 
@@ -422,10 +433,101 @@ class QuoteServiceTests {
 		verify(yahoo, never()).history(anyString(), anyString(), anyString(), anyInt());
 	}
 
+	@Test
+	void answersAnUnlistedQuoteWithoutAProviderCallOrAPermit() {
+		given(tradingView.listedTickers(5000)).willReturn(new Listing(Set.of("ASELS"), 1));
+		listed.refresh();
+		long ceiling = budget.availableCeiling();
+
+		Quotes quotes = service.quotes(ADA, List.of("AAPL"));
+
+		assertThat(quotes.quotes()).isEmpty();
+		assertThat(quotes.notFound()).containsExactly("AAPL");
+		assertThat(budget.availableCeiling()).isEqualTo(ceiling);
+		verify(tradingView, never()).quotes(anyList(), anyBoolean());
+		verifyNoInteractions(yahoo);
+	}
+
+	@Test
+	void fetchesOnlyTheTickersThatAreListed() {
+		given(tradingView.listedTickers(5000)).willReturn(new Listing(Set.of("ASELS"), 1));
+		listed.refresh();
+		given(tradingView.quotes(List.of("ASELS"), true)).willReturn(List.of(quote("ASELS", "TradingView")));
+
+		Quotes quotes = service.quotes(ADA, List.of("AAPL", "ASELS", "MSFT"));
+
+		assertThat(quotes.quotes()).extracting(Quote::symbol).containsExactly("ASELS");
+		assertThat(quotes.notFound()).containsExactly("AAPL", "MSFT");
+		verify(tradingView).quotes(List.of("ASELS"), true);
+		verifyNoInteractions(yahoo);
+	}
+
+	@Test
+	void rejectsAnUnlistedHistoryWithTheExistingSentence() {
+		given(tradingView.listedTickers(5000)).willReturn(new Listing(Set.of("ASELS"), 1));
+		listed.refresh();
+
+		assertThatIllegalArgumentException().isThrownBy(() -> service.history(ADA, "AAPL", "1d", null))
+				.withMessage(NOT_LISTED);
+		verify(yahoo, never()).history(anyString(), anyString(), anyString(), anyInt());
+	}
+
+	@Test
+	void doesNotRememberATimedOutQuote() {
+		given(tradingView.quotes(anyList(), anyBoolean())).willReturn(List.of());
+		given(yahoo.quote("AAPL", true)).willThrow(timeout("Yahoo timed out"));
+
+		assertThat(service.quotes(ADA, List.of("AAPL")).notFound()).containsExactly("AAPL");
+		assertThat(service.quotes(ADA, List.of("AAPL")).notFound()).containsExactly("AAPL");
+
+		verify(yahoo, times(2)).quote("AAPL", true);
+	}
+
+	@Test
+	void doesNotRememberARefusedPermit() {
+		QuoteService limited = limited(1);
+		given(tradingView.quotes(List.of("ASELS"), true)).willReturn(List.of(quote("ASELS", "TradingView")));
+		given(tradingView.quotes(List.of("AAPL"), true)).willReturn(List.of(quote("AAPL", "TradingView")));
+		History remembered = history("1d", "5m");
+		given(yahoo.history("THYAO", "1d", "5m", 120)).willReturn(Optional.of(remembered));
+		limited.quotes(ADA, List.of("ASELS"));
+
+		assertThatIllegalStateException().isThrownBy(() -> limited.quotes(ADA, List.of("AAPL")))
+				.withMessage(ProviderBudget.TOO_MANY);
+		assertThatIllegalStateException().isThrownBy(() -> limited.history(ADA, "THYAO", "1d", null))
+				.withMessage(ProviderBudget.TOO_MANY);
+
+		clock.advance(Duration.ofMinutes(1));
+		assertThat(limited.quotes(ADA, List.of("AAPL")).quotes()).extracting(Quote::symbol).containsExactly("AAPL");
+		clock.advance(Duration.ofMinutes(1));
+		assertThat(limited.history(ADA, "THYAO", "1d", null)).isSameAs(remembered);
+		verify(yahoo).history("THYAO", "1d", "5m", 120);
+	}
+
+	@Test
+	void callsTheProvidersWhenNoListingIsLoaded() {
+		given(tradingView.quotes(List.of("AAPL"), true)).willReturn(List.of());
+		given(yahoo.quote("AAPL", true)).willReturn(Optional.empty());
+
+		assertThat(service.quotes(ADA, List.of("AAPL")).notFound()).containsExactly("AAPL");
+
+		verify(tradingView).quotes(List.of("AAPL"), true);
+		verify(yahoo).quote("AAPL", true);
+	}
+
+	@Test
+	void stillSearchesWhenAListingIsLoaded() {
+		given(tradingView.listedTickers(5000)).willReturn(new Listing(Set.of("ASELS"), 1));
+		listed.refresh();
+		given(tradingView.search("aselsan", 5)).willReturn(List.of(new SymbolMatch("ASELS", "Aselsan", "BIST")));
+
+		assertThat(service.findSymbol(ADA, "aselsan").matches()).extracting(SymbolMatch::symbol).containsExactly("ASELS");
+	}
+
 	private QuoteService limited(int permitsPerCaller) {
 		StockProperties properties = ProviderBudgetTests.permits(permitsPerCaller, 60, 4);
 		return new QuoteService(tradingView, yahoo, providerRetry, new ProviderBudget(clock, properties),
-				new MarketClock(clock), properties, clock);
+				new MarketClock(clock), properties, listed, notFound, clock);
 	}
 
 	private static ResourceAccessException timeout(String message) {

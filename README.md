@@ -50,6 +50,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - [Why MCP](#why-mcp)
 - [Tools](#tools)
 - [Running Stock Agent And MCP Server](#running-stock-agent-and-mcp-server)
+- [Running With Docker Compose](#running-with-docker-compose)
 - [Example Request From Stock Agent To MCP Server](#example-request-from-stock-agent-to-mcp-server)
 - [Keeping The Answer Honest](#keeping-the-answer-honest)
 - [Limits](#limits)
@@ -301,6 +302,89 @@ java -DAI_PROVIDER=anthropic -DANTHROPIC_API_KEY=sk-ant-... -DANTHROPIC_MODEL=cl
 The MCP endpoint has no authentication, so the server listens on `127.0.0.1` only. Set `SERVER_ADDRESS` only if you put authentication in front of it.
 
 The agent's API is described at `http://localhost:8080/swagger-ui.html`.
+
+[Running With Docker Compose](#running-with-docker-compose) starts the same agent and MCP server, with Jaeger, as an alternative to the `./mvnw` and `java -jar` commands above.
+
+## Running With Docker Compose
+
+This is an alternative to the `./mvnw` and `java -jar` commands in [Running Stock Agent And MCP Server](#running-stock-agent-and-mcp-server). It starts the same agent on port 8080 and the same MCP server on port 8081, plus Jaeger. The commands above stay the way to run them without Docker.
+
+```mermaid
+flowchart LR
+    Host["Host: curl, browser, Cursor"] -->|"127.0.0.1:8080"| Agent["agent"]
+    Host -->|"127.0.0.1:8081 /mcp"| Server["mcp-server"]
+    Host -->|"127.0.0.1:16686 UI"| Jaeger["jaeger"]
+    Agent -->|"STOCK_MCP_URL http://mcp-server:8081"| Server
+    Agent -->|"OTLP http://jaeger:4318/v1/traces"| Jaeger
+    Server -->|"OTLP http://jaeger:4318/v1/traces"| Jaeger
+    Server --> Providers["TradingView and Yahoo"]
+```
+
+From the repository root, export the API key in the shell, then build and start the stack. `--build` builds the images. The next runs do not need it: `docker compose up` starts the images already on the machine. `AI_PROVIDER` defaults to `openai`. Leave `OPENAI_MODEL` and `ANTHROPIC_MODEL` unset to keep `gpt-6.1-sol` and `claude-fable-5-2`. Without a key the stack still starts, and an ask returns 502.
+
+```bash
+export OPENAI_API_KEY=sk-...
+docker compose up --build
+```
+
+```bash
+docker compose up
+```
+
+On Windows, set the key with `$env:OPENAI_API_KEY="sk-..."` and run the same two commands. `docker compose down` stops the stack and removes it. The images stay.
+
+Compose prints these three lines when the containers have been started. They mean the processes were launched. They do not yet mean the APIs are ready:
+
+```text
+Container spring-boot-ai-stock-mcp-jaeger-1 Started
+Container spring-boot-ai-stock-mcp-mcp-server-1 Started
+Container spring-boot-ai-stock-mcp-agent-1 Started
+```
+
+After those lines, both health endpoints answer `UP`:
+
+```bash
+curl http://127.0.0.1:8080/actuator/health
+```
+
+```text
+{"groups":["liveness","readiness"],"status":"UP"}
+```
+
+```bash
+curl http://127.0.0.1:8081/actuator/health
+```
+
+```text
+{"groups":["liveness","providers","readiness"],"status":"UP"}
+```
+
+`docker compose up --build` creates three images: `spring-boot-ai-stock-mcp-agent`, `spring-boot-ai-stock-mcp-mcp-server`, and `jaegertracing/jaeger` tagged `2.23.0`.
+
+![Docker Desktop Images list after docker compose up --build: the agent, the MCP server, and Jaeger 2.23.0](docs/docker-compose-images.png)
+
+The same URLs as a local run then answer: the agent at `http://127.0.0.1:8080`, Swagger at `http://127.0.0.1:8080/swagger-ui.html`, the MCP server at `http://127.0.0.1:8081/mcp`, and the Jaeger UI at `http://127.0.0.1:16686`.
+
+`SERVER_ADDRESS=0.0.0.0` is set only inside the MCP server container. A container's `127.0.0.1` is that container, so the server has to listen on every interface for the published port to reach it. Every published port is bound to `127.0.0.1` on this machine. Publishing `8081:8081` without that address would open the unauthenticated `/mcp` endpoint on every host interface. A Cursor client using `http://localhost:8081/mcp` still shares the server's provider budget, as it does for a server started with `java -jar` (see [MCP Stock Server Rate Limiter](#mcp-stock-server-rate-limiter)).
+
+Jaeger in this stack keeps traces in memory and loses them on `docker compose down`. Stop a local Jaeger binary on port 16686, and stop an agent or server already listening on 8080 or 8081, before `docker compose up`. Those ports clash.
+
+This is a local demo. `/mcp` has no authentication, and Jaeger has no stored history past the life of the stack.
+
+`docker compose stop` stops the three containers and leaves the images in place:
+
+```bash
+docker compose stop
+```
+
+```text
+Container spring-boot-ai-stock-mcp-agent-1 Stopping
+Container spring-boot-ai-stock-mcp-agent-1 Stopped
+Container spring-boot-ai-stock-mcp-mcp-server-1 Stopping
+Container spring-boot-ai-stock-mcp-mcp-server-1 Stopped
+Container spring-boot-ai-stock-mcp-jaeger-1 Stopping
+Container spring-boot-ai-stock-mcp-jaeger-1 Stopped
+```
 
 ## Example Request From Stock Agent To MCP Server
 

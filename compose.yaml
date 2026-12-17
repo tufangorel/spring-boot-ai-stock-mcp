@@ -1,0 +1,39 @@
+services:
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:16686:16686"
+
+  mcp-server:
+    build:
+      context: .
+      args:
+        MODULE: spring-boot-ai-stock-mcp-server
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SPRING_PROFILES_ACTIVE: otel
+      MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+    ports:
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      - jaeger
+
+  agent:
+    build:
+      context: .
+      args:
+        MODULE: spring-boot-ai-stock-agent
+    environment:
+      STOCK_MCP_URL: http://mcp-server:8081
+      SPRING_PROFILES_ACTIVE: otel
+      MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+      AI_PROVIDER: ${AI_PROVIDER:-openai}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6.1-sol}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-fable-5-2}
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      - mcp-server
+      - jaeger

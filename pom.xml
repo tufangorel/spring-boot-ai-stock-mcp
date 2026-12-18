@@ -26,6 +26,7 @@
 		<spring-ai.version>2.1.0</spring-ai.version>
 		<springdoc.version>3.2.1</springdoc.version>
 		<jacoco.version>0.8.16</jacoco.version>
+		<cucumber.version>8.1.0</cucumber.version>
 		<!-- springdoc 3.2 uses swagger-core 3.0.0; Spring AI still brings swagger-annotations 2.2.x -->
 		<swagger-core.version>3.0.0</swagger-core.version>
 	</properties>
@@ -58,6 +59,13 @@
 				<groupId>io.swagger.core.v3</groupId>
 				<artifactId>swagger-core</artifactId>
 				<version>${swagger-core.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>io.cucumber</groupId>
+				<artifactId>cucumber-bom</artifactId>
+				<version>${cucumber.version}</version>
+				<type>pom</type>
+				<scope>import</scope>
 			</dependency>
 		</dependencies>
 	</dependencyManagement>

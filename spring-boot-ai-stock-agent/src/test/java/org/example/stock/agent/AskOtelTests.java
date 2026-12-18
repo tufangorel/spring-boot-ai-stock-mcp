@@ -26,7 +26,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 		"stocks.ask-permits-per-minute=1", "management.opentelemetry.tracing.export.schedule-delay=1ms",
 		"spring.test.tracing.export=true" })
 @AutoConfigureMockMvc
-@Import({ StockAgentIntegrationTests.Fakes.class, AskOtelTests.Exporter.class })
+@Import({ AgentTestDoubles.class, AskOtelTests.Exporter.class })
 class AskOtelTests {
 
 	private static final String PARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";

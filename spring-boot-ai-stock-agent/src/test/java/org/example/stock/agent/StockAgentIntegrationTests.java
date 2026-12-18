@@ -1,11 +1,5 @@
 package org.example.stock.agent;
 
-import io.micrometer.observation.ObservationRegistry;
-import io.micrometer.tracing.Tracer;
-import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneOffset;
-
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -13,10 +7,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Primary;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -35,6 +27,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 		"stocks.max-question-characters=40" })
 @AutoConfigureMockMvc
 @ExtendWith(OutputCaptureExtension.class)
+@Import(AgentTestDoubles.class)
 class StockAgentIntegrationTests {
 
 	static final String README_REQUEST = """
@@ -154,35 +147,6 @@ class StockAgentIntegrationTests {
 				.andExpect(header().doesNotExist(AskTraceIds.SPAN_HEADER))
 				.andExpect(jsonPath("$.info.title").value("Spring Boot AI Stock Agent"))
 				.andExpect(jsonPath("$.paths['/api/stocks/ask'].post.summary").value("Ask a question about a stock"));
-	}
-
-	@TestConfiguration
-	static class Fakes {
-
-		@Bean
-		ScriptedChatModel scriptedChatModel() {
-			return new ScriptedChatModel();
-		}
-
-		@Bean
-		@Primary
-		ModelCallCostLogger loggingModel(ScriptedChatModel scripted, SelectedChatModel selected,
-				ObservationRegistry observations, Tracer tracer, ModelPriceProperties prices) {
-			return new ModelCallCostLogger(scripted, selected, observations, tracer, prices);
-		}
-
-		@Bean
-		@Primary
-		FakeTools fakeTools() {
-			return new FakeTools();
-		}
-
-		@Bean
-		@Primary
-		Clock fixedClock() {
-			return Clock.fixed(Instant.parse("2026-11-06T12:55:00Z"), ZoneOffset.UTC);
-		}
-
 	}
 
 }

@@ -20,7 +20,7 @@ import org.springframework.ai.model.tool.ToolExecutionResult;
  * A chat model that replays a script of replies. Like the real models, it runs the tools a reply asks for and sends
  * the results back before taking the next reply.
  */
-class ScriptedChatModel implements ChatModel {
+public class ScriptedChatModel implements ChatModel {
 
 	private final Deque<AssistantMessage> replies = new ArrayDeque<>();
 
@@ -36,7 +36,7 @@ class ScriptedChatModel implements ChatModel {
 
 	private volatile CountDownLatch release;
 
-	ScriptedChatModel script(AssistantMessage... script) {
+	public ScriptedChatModel script(AssistantMessage... script) {
 		replies.clear();
 		replies.addAll(List.of(script));
 		prompts.clear();
@@ -52,20 +52,20 @@ class ScriptedChatModel implements ChatModel {
 		this.release = release;
 	}
 
-	ScriptedChatModel failWith(RuntimeException failure) {
+	public ScriptedChatModel failWith(RuntimeException failure) {
 		script();
 		this.failure = failure;
 		return this;
 	}
 
-	AssistantMessage callTool(String name, String arguments) {
+	public AssistantMessage callTool(String name, String arguments) {
 		return AssistantMessage.builder()
 				.content("")
 				.toolCalls(List.of(new AssistantMessage.ToolCall("call-" + ++calls, "function", name, arguments)))
 				.build();
 	}
 
-	static AssistantMessage answer(String text) {
+	public static AssistantMessage answer(String text) {
 		return new AssistantMessage(text);
 	}
 
@@ -98,7 +98,7 @@ class ScriptedChatModel implements ChatModel {
 		return ToolCallingChatOptions.builder().build();
 	}
 
-	List<Prompt> prompts() {
+	public List<Prompt> prompts() {
 		return prompts;
 	}
 

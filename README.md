@@ -74,6 +74,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - [Stock Agent Trace Id Header](#stock-agent-trace-id-header)
 - [Stock Agent User Rate Limit](#stock-agent-user-rate-limit)
 - [Stock Agent Observability](#stock-agent-observability)
+- [Stock Agent BDD Scenarios](#stock-agent-bdd-scenarios)
 - [Building And Testing](#building-and-testing)
 - [Load Testing MCP Stock Server](#load-testing-mcp-stock-server)
 - [Architecture Decision Records](#architecture-decision-records)
@@ -120,12 +121,13 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 **Testing and quality**
 
 - **JUnit 6** (Jupiter 6.1.3), **AssertJ 3.27.7** and **Mockito 5.24.0**
+- **Cucumber 8.1.0** runs the agent's BDD scenarios inside `./mvnw verify`. The version is pinned in the root `pom.xml`. See [Stock Agent BDD Scenarios](#stock-agent-bdd-scenarios)
 - **Spring Boot Test**: `MockMvc`, `MockRestServiceServer` and output capture, and Micrometer's `TestObservationRegistry`
 - **JaCoCo 0.8.16** for coverage reports
 - **Gatling 3.14.6** (`io.gatling.highcharts:gatling-charts-highcharts`) drives the MCP server load test from `spring-boot-ai-stock-mcp-server-load-test`. It is not part of `./mvnw verify` (see [Load Testing MCP Stock Server](#load-testing-mcp-stock-server))
 - **GitHub Actions**: `mvn verify` on JDK 25 (Temurin) for every push and pull request to `main`
 
-The versions of Java, Spring Boot, Spring AI, springdoc-openapi and JaCoCo are set in [`pom.xml`](pom.xml). Bucket4j is pinned in the agent and server poms. Gatling is pinned in the load-test pom. The others are the ones those bring in.
+The versions of Java, Spring Boot, Spring AI, springdoc-openapi, JaCoCo and Cucumber are set in [`pom.xml`](pom.xml). Bucket4j is pinned in the agent and server poms. Gatling is pinned in the load-test pom. The others are the ones those bring in.
 
 ## Why MCP
 
@@ -1609,6 +1611,31 @@ Date: Tue, 01 Dec 2026 08:29:54 GMT
 
 ![An ask in the Jaeger UI, with question and X-User-Id on the ask span](docs/jaeger-agent-ask-question.png)
 
+## Stock Agent BDD Scenarios
+
+The Cucumber suite is the HTTP contract of `POST /api/stocks/ask`, written so it can be read as Gherkin. It runs inside `./mvnw verify` on the JUnit Platform. The scenarios cover a grounded answer, the 400 responses, the role sentence, the per-user limit of 10 asks a minute, a model or tool failure, and the trace headers. They use the same scripted model and fake MCP tools as the other agent tests. No API key and no MCP server are required. The MCP server is unchanged.
+
+Feature files live in [`spring-boot-ai-stock-agent/src/test/resources/features`](spring-boot-ai-stock-agent/src/test/resources/features). The runner, the Spring configuration and the step definitions live in `org.example.stock.agent.bdd`.
+
+Run the suite on its own, or with everything else:
+
+```bash
+./mvnw -pl spring-boot-ai-stock-agent test -Dtest=AgentFeaturesTests
+./mvnw verify
+```
+
+Cucumber writes `spring-boot-ai-stock-agent/target/cucumber-reports/agent.html` and `agent.json`.
+
+A question with no stock cue never reaches the model:
+
+```gherkin
+Scenario: a question with no stock cue is answered without the model
+  When user "weather-user" asks "Bugün hava nasıl?"
+  Then the response status is 200
+  And the JSON path "$.answer" is "I can only answer questions about stocks listed on Borsa Istanbul."
+  And the model was not called
+```
+
 ## Building And Testing
 
 ```bash
@@ -1618,7 +1645,7 @@ Date: Tue, 01 Dec 2026 08:29:54 GMT
 The tests make no network calls:
 
 - **Server:** provider responses recorded from the live endpoints are replayed with `MockRestServiceServer`. The tests cover the mapping, the Yahoo fallback, the one provider retry, the cache with its expiry, size cap and one shared load for concurrent misses, the provider request limits, ticker normalization and market hours. An MCP test starts the server on a random port, connects with an MCP client, lists the tools and calls them. It also checks that the `X-User-Id` header selects the caller's budget and that a refused permit is a tool error, pins down the result format Spring AI's MCP client gives the agent, checks that each tool call is recorded as a timer and as a log line with its trace ID, and reads the health addresses. Further tests cover how provider requests are recorded for the `providers` health group, the tags of the `http.client.requests` timer, and the read timeout, against a local port that never answers.
-- **Agent:** a scripted `ChatModel` asks for tool calls and then answers, and fake tools stand in for the MCP server. The tests cover the structured response, the grounding warnings, the 400, 429, 502 and 504 responses, the tool-call limits and the ask deadline, and both model providers. Whether a real model chooses the right tool is a separate check, described in [Tool-Choice Eval](#tool-choice-eval), and `./mvnw verify` does not run it. The same command compiles the load-test module and does not run its Gatling simulations. Those are `gatling:test`, described in [Load Testing MCP Stock Server](#load-testing-mcp-stock-server).
+- **Agent:** a scripted `ChatModel` asks for tool calls and then answers, and fake tools stand in for the MCP server. The tests cover the structured response, the grounding warnings, the 400, 429, 502 and 504 responses, the tool-call limits and the ask deadline, and both model providers. The same command runs the Cucumber suite described in [Stock Agent BDD Scenarios](#stock-agent-bdd-scenarios). Whether a real model chooses the right tool is a separate check, described in [Tool-Choice Eval](#tool-choice-eval), and `./mvnw verify` does not run it. The same command compiles the load-test module and does not run its Gatling simulations. Those are `gatling:test`, described in [Load Testing MCP Stock Server](#load-testing-mcp-stock-server).
 
 JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw verify` runs the unit tests and the Spring or MCP tests in one pass, so each module has one coverage result. The `eval` tag is not included. These are the totals from that run:
 
@@ -1640,7 +1667,7 @@ JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw v
     </tr>
     <tr>
       <td><code>spring-boot-ai-stock-agent</code></td>
-      <td>Unit tests and the Spring context tests. The <code>eval</code> tag is excluded.</td>
+      <td>Unit tests, the Spring context tests, and the Cucumber suite. The <code>eval</code> tag is excluded.</td>
       <td style="background-color:#c6efce">100%</td>
       <td style="background-color:#ffe2b8">98.4%</td>
     </tr>

@@ -15,7 +15,7 @@ import tools.jackson.databind.json.JsonMapper;
  * Stands in for the stock MCP server. Results are wrapped the way Spring AI's MCP callback returns them, as
  * {@code [{"text":"..."}]}, which the server's MCP test pins down.
  */
-class FakeTools implements ToolCallbackProvider {
+public class FakeTools implements ToolCallbackProvider {
 
 	private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -23,7 +23,7 @@ class FakeTools implements ToolCallbackProvider {
 
 	private final List<String> inputs = new ArrayList<>();
 
-	FakeTools returning(String name, String json) {
+	public FakeTools returning(String name, String json) {
 		tools.put(name, input -> mcpText(json));
 		return this;
 	}
@@ -35,13 +35,13 @@ class FakeTools implements ToolCallbackProvider {
 		return this;
 	}
 
-	FakeTools reset() {
+	public FakeTools reset() {
 		tools.clear();
 		inputs.clear();
 		return this;
 	}
 
-	List<String> inputs() {
+	public List<String> inputs() {
 		return inputs;
 	}
 

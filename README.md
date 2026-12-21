@@ -1626,6 +1626,8 @@ Run the suite on its own, or with everything else:
 
 Cucumber writes `spring-boot-ai-stock-agent/target/cucumber-reports/agent.html` and `agent.json`.
 
+![Cucumber report for the agent ask scenarios, all of them passed](docs/cucumber-agent-report.png)
+
 A question with no stock cue never reaches the model:
 
 ```gherkin

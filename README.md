@@ -1839,7 +1839,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target live
 
 ### A Short Smoke Run
 
-This run checks the script, the Gatling plugin, the stub, and the shared cache load without the 5,000-user default. Twenty callers ask for ASELS at the same moment. The server is pointed at the local stub, so TradingView and Yahoo are not called. A pass is no failed Gatling requests and one provider request for the whole burst.
+This run is the check that the MCP session and the shared cache work. Health, Swagger, and the no-key ask do not prove that. Health `UP` only means the process is listening; it does not open an MCP session. Swagger only shows that the agent documented `POST /api/stocks/ask`. The Jaeger ask with no API key stops at the model with HTTP 502, and the MCP server is never asked for a quote.
+
+The smoke sends the path those checks skip. Twenty callers each do `initialize`, `notifications/initialized`, and `tools/call` `getQuote` for ASELS at the same moment, without the 5,000-user default. The server is pointed at the local stub, so TradingView, Yahoo, and an API key are not required. One provider request answers all of them, which is the shared cache. A pass is no failed Gatling requests and at most 2 provider requests for the whole burst.
 
 `cmd.exe` does not run a `.ps1` file. PowerShell on this machine also refuses a script until the execution policy allows that one command. Run it from the repository root:
 

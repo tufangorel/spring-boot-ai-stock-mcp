@@ -1849,6 +1849,8 @@ The smoke sends the path those checks skip. Twenty callers each do `initialize`,
 powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target stub -Simulation SameKeyBurst -Users 20
 ```
 
+This command is the post-implementation check after a feature that changes the MCP server or the load-test module.
+
 A run on 2026-12-14 with Gatling plugin 4.16.3 finished in 22 seconds:
 
 ```text

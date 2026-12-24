@@ -12,10 +12,9 @@
 	<description>Gatling load tests for one MCP server instance, against a local stub provider or the live TradingView and Yahoo endpoints</description>
 
 	<properties>
-		<!-- Gatling 3.14 is the 3.x line that runs on Java 25. The plugin only launches the simulation;
-		     Maven's compiler builds it, because Gatling's own compiler does not accept Java 25 source. -->
-		<gatling.version>3.14.6</gatling.version>
-		<gatling-maven-plugin.version>4.16.3</gatling-maven-plugin.version>
+		<!-- Gatling 3.17.0 is the current 3.x line that runs on Java 25. Maven compiles the simulations. -->
+		<gatling.version>3.17.0</gatling.version>
+		<gatling-maven-plugin.version>4.23.0</gatling-maven-plugin.version>
 		<target>stub</target>
 		<baseUrl>http://127.0.0.1:8081</baseUrl>
 		<stubLatency>200</stubLatency>
@@ -49,7 +48,6 @@
 				<version>${gatling-maven-plugin.version}</version>
 				<configuration>
 					<simulationClass>${gatling.simulationClass}</simulationClass>
-					<disableCompiler>true</disableCompiler>
 					<jvmArgs>
 						<jvmArg>-Dtarget=${target}</jvmArg>
 						<jvmArg>-DbaseUrl=${baseUrl}</jvmArg>

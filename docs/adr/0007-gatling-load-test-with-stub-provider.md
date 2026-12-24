@@ -10,7 +10,7 @@ The MCP server is a single process in front of TradingView and Yahoo. A load tes
 ## Decision
 
 - The load test is Gatling's Java DSL in `spring-boot-ai-stock-mcp-server-load-test`, a module next to the server and the agent. `gatling:test` runs it. `./mvnw verify` compiles the module and does not run the simulations. JaCoCo is not applied to it.
-- Gatling 3.14.6 is pinned (`io.gatling.highcharts:gatling-charts-highcharts`), the 3.x line that runs on Java 25. Maven's compiler builds the simulations. Gatling's own compiler does not accept Java 25 source.
+- Gatling 3.17.0 is pinned (`io.gatling.highcharts:gatling-charts-highcharts`), the current 3.x line that runs on Java 25. Maven compiles the simulations.
 - A high-load run uses a stub provider written with the JDK `HttpServer`. It answers from the recorded TradingView and Yahoo JSON the server tests already keep, after a short delay so concurrent callers overlap. The server is pointed at it with `stocks.trading-view-url` and `stocks.yahoo-url`.
 - A live run is a separate, smaller scenario. It uses the real providers, and its user count is capped. The scenario that misses the cache for every key refuses to run live.
 - Before and after a run, the simulation reads `http.client.requests` from the server and prints how many requests left for a provider.

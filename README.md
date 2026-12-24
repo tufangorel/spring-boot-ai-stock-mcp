@@ -124,7 +124,7 @@ The dashed arrow is optional: the server sends its traces to Jaeger only when it
 - **Cucumber 8.1.0** runs the agent's BDD scenarios inside `./mvnw verify`. The version is pinned in the root `pom.xml`. See [Stock Agent BDD Scenarios](#stock-agent-bdd-scenarios)
 - **Spring Boot Test**: `MockMvc`, `MockRestServiceServer` and output capture, and Micrometer's `TestObservationRegistry`
 - **JaCoCo 0.8.16** for coverage reports
-- **Gatling 3.14.6** (`io.gatling.highcharts:gatling-charts-highcharts`) drives the MCP server load test from `spring-boot-ai-stock-mcp-server-load-test`. It is not part of `./mvnw verify` (see [Load Testing MCP Stock Server](#load-testing-mcp-stock-server))
+- **Gatling 3.17.0** (`io.gatling.highcharts:gatling-charts-highcharts`) drives the MCP server load test from `spring-boot-ai-stock-mcp-server-load-test`. It is not part of `./mvnw verify` (see [Load Testing MCP Stock Server](#load-testing-mcp-stock-server))
 - **GitHub Actions**: `mvn verify` on JDK 25 (Temurin) for every push and pull request to `main`
 
 The versions of Java, Spring Boot, Spring AI, springdoc-openapi, JaCoCo and Cucumber are set in [`pom.xml`](pom.xml). Bucket4j is pinned in the agent and server poms. Gatling is pinned in the load-test pom. The others are the ones those bring in.
@@ -1851,17 +1851,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target stub
 
 This command is the post-implementation check after a feature that changes the MCP server or the load-test module.
 
-A run on 2026-12-14 with Gatling plugin 4.16.3 finished in 22 seconds:
+A run on 2026-12-24 with Gatling plugin 4.23.0 finished in 13 seconds:
 
 ```text
 20 callers asked for ASELS: 1 request(s) left the server for a provider, and the stub received 1.
-Global: count of failed events is 0.0 : true (actual : 0.0)
+[OK] all requests: failed count = 0 (actual 0)
 BUILD SUCCESS
 ```
 
 ![Same-key burst of 20 callers: 60 requests, all of them OK, and none in the failed range](docs/gatling-same-key-burst.png)
 
-The report from that run is `spring-boot-ai-stock-mcp-server-load-test/target/gatling/samekeyburstsimulation-20261214084609620/index.html`. The same command with no `-Users` uses the 5,000-user default. That default is the capacity run described above: the cache still makes one provider request, and the zero-failure assertion fails because the accept queue refuses part of the burst.
+The report from that run is `spring-boot-ai-stock-mcp-server-load-test/target/gatling/samekeyburstsimulation-20261224082040369/index.html`. The same command with no `-Users` uses the 5,000-user default. That default is the capacity run described above: the cache still makes one provider request, and the zero-failure assertion fails because the accept queue refuses part of the burst.
 
 ### The Report And The Provider Count
 

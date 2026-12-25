@@ -1678,6 +1678,10 @@ JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw v
 
 The HTML report in the same directory is where a missed line can be opened.
 
+### Two-Process End To End
+
+This check starts the server jar and the agent together, which the scripted MockMvc test and the server-only MCP test do not. `./mvnw verify` starts the packaged MCP server on `127.0.0.1` and a free port, points its provider URLs at a JDK stub in the test JVM, and leaves the agent in that JVM with the MCP client enabled and a scripted model. The script calls `findSymbol`, then `getQuote`, then answers from the tool result. A pass is HTTP 200 from `POST /api/stocks/ask`, quote symbol ASELS, and one quote fetch on the stub. No API key is required. The decision is in [ADR 10](docs/adr/0010-two-process-end-to-end-ask.md).
+
 ## Load Testing MCP Stock Server
 
 The load test drives one MCP server instance and does not start the agent. Gatling's Java DSL sends the same Streamable HTTP calls an MCP client sends, so the run measures the server, its cache, and its provider limits. The module [`spring-boot-ai-stock-mcp-server-load-test`](spring-boot-ai-stock-mcp-server-load-test) sits next to the server and the agent. `./mvnw verify` compiles it and does not run it. JaCoCo is not applied to it. The reasons are in [ADR 7](docs/adr/0007-gatling-load-test-with-stub-provider.md).
@@ -1884,3 +1888,4 @@ An architecture decision record (ADR) explains why a design choice was made: the
 | [7](docs/adr/0007-gatling-load-test-with-stub-provider.md) | The MCP server load test is Gatling in its own module, with a JDK stub for high load and small capped runs against the live providers | Accepted | 2026-12-14 |
 | [8](docs/adr/0008-graceful-shutdown-for-an-in-flight-ask.md) | The agent shuts down gracefully and waits 140 seconds, the longest in-flight ask, before it drops a model round that has already started | Accepted | 2026-12-15 |
 | [9](docs/adr/0009-reject-unlisted-bist-tickers.md) | The MCP server answers a ticker that is not on Borsa Istanbul without calling a provider, and remembers a real Yahoo not-found for 10 minutes | Accepted | 2026-12-16 |
+| [10](docs/adr/0010-two-process-end-to-end-ask.md) | Verify starts the MCP server jar as its own process and sends one agent ask with a scripted model, so the wire is proven without an API key | Accepted | 2026-12-25 |

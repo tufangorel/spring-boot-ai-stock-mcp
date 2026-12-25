@@ -99,6 +99,14 @@
 			<artifactId>junit-platform-suite</artifactId>
 			<scope>test</scope>
 		</dependency>
+		<!-- Builds the server jar before the agent tests. The jar stays off the test classpath so its
+		     application.properties cannot override the agent. -->
+		<dependency>
+			<groupId>org.example</groupId>
+			<artifactId>spring-boot-ai-stock-mcp-server</artifactId>
+			<version>${project.version}</version>
+			<scope>test</scope>
+		</dependency>
 	</dependencies>
 
 	<build>
@@ -116,7 +124,35 @@
 				<artifactId>maven-surefire-plugin</artifactId>
 				<configuration>
 					<excludedGroups>eval</excludedGroups>
+					<classpathDependencyExcludes>
+						<classpathDependencyExclude>org.example:spring-boot-ai-stock-mcp-server</classpathDependencyExclude>
+					</classpathDependencyExcludes>
 				</configuration>
+			</plugin>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-dependency-plugin</artifactId>
+				<executions>
+					<execution>
+						<id>copy-mcp-server-jar</id>
+						<phase>process-test-classes</phase>
+						<goals>
+							<goal>copy</goal>
+						</goals>
+						<configuration>
+							<artifactItems>
+								<artifactItem>
+									<groupId>org.example</groupId>
+									<artifactId>spring-boot-ai-stock-mcp-server</artifactId>
+									<version>${project.version}</version>
+									<type>jar</type>
+									<destFileName>spring-boot-ai-stock-mcp-server.jar</destFileName>
+								</artifactItem>
+							</artifactItems>
+							<outputDirectory>${project.build.directory}</outputDirectory>
+						</configuration>
+					</execution>
+				</executions>
 			</plugin>
 		</plugins>
 	</build>
@@ -132,6 +168,9 @@
 						<configuration>
 							<groups>eval</groups>
 							<excludedGroups combine.self="override"/>
+							<classpathDependencyExcludes>
+								<classpathDependencyExclude>org.example:spring-boot-ai-stock-mcp-server</classpathDependencyExclude>
+							</classpathDependencyExcludes>
 						</configuration>
 					</plugin>
 				</plugins>

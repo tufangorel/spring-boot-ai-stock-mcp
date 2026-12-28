@@ -1682,6 +1682,10 @@ The HTML report in the same directory is where a missed line can be opened.
 
 This check starts the server jar and the agent together, which the scripted MockMvc test and the server-only MCP test do not. `./mvnw verify` starts the packaged MCP server on `127.0.0.1` and a free port, points its provider URLs at a JDK stub in the test JVM, and leaves the agent in that JVM with the MCP client enabled and a scripted model. The script calls `findSymbol`, then `getQuote`, then answers from the tool result. A pass is HTTP 200 from `POST /api/stocks/ask`, quote symbol ASELS, and one quote fetch on the stub. No API key is required. The decision is in [ADR 10](docs/adr/0010-two-process-end-to-end-ask.md).
 
+### Fault Injection
+
+A live MCP session against a provider that hangs, resets, or returns junk proves the tool-error path, which the client-level timeout test does not. `./mvnw verify` starts the MCP server on a random port, points `stocks.trading-view-url` and `stocks.yahoo-url` at a local peer, and calls `getQuote` for ASELS through an MCP client. The peer accepts and never writes, accepts and closes, or returns HTTP 200 with a body that is not JSON. A pass is a tool error, an `/mcp` status other than 500, and `GET /actuator/health` still `UP`. No API key is required.
+
 ## Load Testing MCP Stock Server
 
 The load test drives one MCP server instance and does not start the agent. Gatling's Java DSL sends the same Streamable HTTP calls an MCP client sends, so the run measures the server, its cache, and its provider limits. The module [`spring-boot-ai-stock-mcp-server-load-test`](spring-boot-ai-stock-mcp-server-load-test) sits next to the server and the agent. `./mvnw verify` compiles it and does not run it. JaCoCo is not applied to it. The reasons are in [ADR 7](docs/adr/0007-gatling-load-test-with-stub-provider.md).

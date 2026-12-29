@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts one MCP server, runs one Gatling simulation, then stops the server.
-# Usage: ./load-test.sh [-Target stub|live] [-Simulation SameKeyBurst|MixedSteady|DistinctKeys] [-Users N] [-Duration N]
+# Usage: ./load-test.sh [-Target stub|live] [-Simulation SameKeyBurst|MixedSteady|DistinctKeys|Soak] [-Users N] [-Duration N]
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -23,7 +23,8 @@ case "$SIMULATION" in
 	SameKeyBurst) CLASS=org.example.stock.loadtest.SameKeyBurstSimulation ;;
 	MixedSteady) CLASS=org.example.stock.loadtest.MixedSteadySimulation ;;
 	DistinctKeys) CLASS=org.example.stock.loadtest.DistinctKeysSimulation ;;
-	*) echo "Simulation must be SameKeyBurst, MixedSteady, or DistinctKeys." >&2; exit 1 ;;
+	Soak) CLASS=org.example.stock.loadtest.SoakSimulation ;;
+	*) echo "Simulation must be SameKeyBurst, MixedSteady, DistinctKeys, or Soak." >&2; exit 1 ;;
 esac
 
 JAR=spring-boot-ai-stock-mcp-server/target/spring-boot-ai-stock-mcp-server-0.0.1-SNAPSHOT.jar

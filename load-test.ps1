@@ -1,7 +1,7 @@
 param(
 	[ValidateSet('stub', 'live')]
 	[string]$Target = 'stub',
-	[ValidateSet('SameKeyBurst', 'MixedSteady', 'DistinctKeys')]
+	[ValidateSet('SameKeyBurst', 'MixedSteady', 'DistinctKeys', 'Soak')]
 	[string]$Simulation = 'SameKeyBurst',
 	[int]$Users = 0,
 	[int]$Duration = 0
@@ -44,6 +44,7 @@ try {
 		SameKeyBurst = 'org.example.stock.loadtest.SameKeyBurstSimulation'
 		MixedSteady  = 'org.example.stock.loadtest.MixedSteadySimulation'
 		DistinctKeys = 'org.example.stock.loadtest.DistinctKeysSimulation'
+		Soak         = 'org.example.stock.loadtest.SoakSimulation'
 	}[$Simulation]
 	$mvnArgs = @(
 		'-pl', 'spring-boot-ai-stock-mcp-server-load-test',

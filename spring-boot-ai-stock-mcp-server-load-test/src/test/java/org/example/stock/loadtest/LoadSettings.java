@@ -50,6 +50,13 @@ final class LoadSettings {
 		}
 	}
 
+	/** The soak holds two callers for ten minutes, so it never runs against the live providers. */
+	void refuseSoak() {
+		if (live()) {
+			throw new IllegalStateException("Soak refuses target=live, because the run lasts ten minutes.");
+		}
+	}
+
 	boolean live() {
 		return "live".equals(target);
 	}
@@ -81,8 +88,18 @@ final class LoadSettings {
 		return users == null ? 500 : users;
 	}
 
+	/** New callers per second for the soak. */
+	int soakUsers() {
+		return users == null ? 2 : users;
+	}
+
 	int durationSeconds() {
 		return durationSeconds == null ? (live() ? 30 : 60) : durationSeconds;
+	}
+
+	/** Length of the soak. The default is ten minutes. */
+	int soakDurationSeconds() {
+		return durationSeconds == null ? 600 : durationSeconds;
 	}
 
 	private int capped(int chosen, int liveCap, String name) {

@@ -276,6 +276,18 @@ class StockToolsMcpTests {
 	}
 
 	@Test
+	void publishesTheQuoteNotFoundAndCallerSizesOnTheMetricsEndpoint() {
+		given(tradingView.quotes(eq(List.of("ASELS")), anyBoolean())).willReturn(List.of(ASELS));
+
+		client.callTool(new CallToolRequest("getQuote", Map.of("symbols", List.of("ASELS"))));
+
+		assertThat(gauge(CacheSizeMetrics.QUOTES)).isGreaterThanOrEqualTo(1);
+		assertThat(get("/actuator/metrics/" + CacheSizeMetrics.NOT_FOUND).path("name").asText())
+				.isEqualTo(CacheSizeMetrics.NOT_FOUND);
+		assertThat(gauge(CacheSizeMetrics.CALLERS)).isGreaterThanOrEqualTo(1);
+	}
+
+	@Test
 	void reportsItsHealthWithoutDetails() {
 		assertThat(get("/actuator/health"))
 				.isEqualTo(json("{\"status\":\"UP\",\"groups\":[\"liveness\",\"providers\",\"readiness\"]}"));
@@ -294,6 +306,10 @@ class StockToolsMcpTests {
 
 	private JsonNode get(String path) {
 		return json(RestClient.create().get().uri("http://127.0.0.1:" + port + path).retrieve().body(String.class));
+	}
+
+	private double gauge(String name) {
+		return get("/actuator/metrics/" + name).path("measurements").path(0).path("value").asDouble();
 	}
 
 	private static JsonNode json(String text) {

@@ -88,6 +88,11 @@ public class QuoteService {
 		this.histories = new SharedLoadCache<>(clock, properties.cacheTtl(), properties.cacheMaxEntries());
 	}
 
+	/** Entries kept in the quote cache after expired and evicted ones are removed. */
+	long quoteCacheSize() {
+		return quotes.size();
+	}
+
 	public SymbolMatches findSymbol(String caller, String query) {
 		String text = query == null ? "" : query.trim();
 		if (text.isEmpty() || text.length() > 100) {

@@ -1341,8 +1341,17 @@ java "-Dstocks.model-prices[gpt-4o-mini].input-per-million=0.15" `
 
 A new model needs both `input-per-million` and `output-per-million`. If only one is set, the agent still starts and answers, but that model's lines have no `estimatedCostUsd`, the same as a model with no price. An environment variable name cannot keep the dots in a model id, so a plain variable such as `STOCKS_MODELPRICES_...` does not work. Use `SPRING_APPLICATION_JSON` when the price must come from the environment, for example in a container:
 
+PowerShell:
+
 ```powershell
 $env:SPRING_APPLICATION_JSON='{"stocks":{"model-prices":{"gpt-6.1-sol":{"input-per-million":3,"output-per-million":12}}}}'
+java -jar spring-boot-ai-stock-agent/target/spring-boot-ai-stock-agent-0.0.1-SNAPSHOT.jar
+```
+
+bash:
+
+```bash
+export SPRING_APPLICATION_JSON='{"stocks":{"model-prices":{"gpt-6.1-sol":{"input-per-million":3,"output-per-million":12}}}}'
 java -jar spring-boot-ai-stock-agent/target/spring-boot-ai-stock-agent-0.0.1-SNAPSHOT.jar
 ```
 
@@ -1686,6 +1695,42 @@ This check starts the server jar and the agent together, which the scripted Mock
 
 A live MCP session against a provider that hangs, resets, or returns junk proves the tool-error path, which the client-level timeout test does not. `./mvnw verify` starts the MCP server on a random port, points `stocks.trading-view-url` and `stocks.yahoo-url` at a local peer, and calls `getQuote` for ASELS through an MCP client. The peer accepts and never writes, accepts and closes, or returns HTTP 200 with a body that is not JSON. A pass is a tool error, an `/mcp` status other than 500, and `GET /actuator/health` still `UP`. No API key is required.
 
+### Soak
+
+#### Purpose of Soak Test
+
+A soak test, also called an endurance test, keeps a system under a steady, realistic load for a long time. The goal is to find problems that appear only after a long run.
+
+A short burst or a one-minute capacity run shows that the server answers and that the cache works. A soak run looks for slower failures:
+
+- Memory or heap that keeps growing
+- Caches, connection pools, or maps that never shrink
+- File handles, threads, or sessions that leak
+- Response times that slowly get worse
+- Health that stays up at first, then fails later
+
+In this project, the soak is a 10-minute stub run at two callers a second. It checks that Gatling requests stay successful, health stays `UP`, used heap stays under double the start sample, and the quote-cache and caller-budget gauges stay small.
+
+Ten minutes at a low rate shows heap and cache growth that a one-minute capacity run does not. The server publishes three gauges on the metrics endpoint it already exposes: `stocks.cache.quotes`, `stocks.cache.notfound`, and `stocks.budget.callers`. `./mvnw verify` does not run the soak. From the repository root:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target stub -Simulation Soak
+```
+
+```bash
+./load-test.sh -Target stub -Simulation Soak
+```
+
+Two callers a second ask for ASELS for 10 minutes against the stub. No API key is required. A pass is no failed Gatling requests, health `UP`, used heap less than double the sample from the start, a quote-cache gauge of at most 2, and a caller-budget gauge of one. The quote cache expires every 60 seconds, so the run reloads about once a minute; provider requests stay at most one per minute plus 2. The decision is in [ADR 11](docs/adr/0011-cache-size-metrics.md).
+
+#### Result of Soak Test
+
+A run on 2026-12-29 used 31,299,008 bytes of heap at the start and 39,235,376 bytes at the end, kept the quote-cache gauge at 1, kept the caller-budget gauge at 1, and sent 10 requests to the stub.
+
+![Soak of two callers a second for about 10 minutes: 3600 requests, all of them OK, and none in the failed range](docs/gatling-soak.png)
+
+The report from that run is `spring-boot-ai-stock-mcp-server-load-test/target/gatling/soaksimulation-20261229094722318/index.html`.
+
 ## Load Testing MCP Stock Server
 
 The load test drives one MCP server instance and does not start the agent. Gatling's Java DSL sends the same Streamable HTTP calls an MCP client sends, so the run measures the server, its cache, and its provider limits. The module [`spring-boot-ai-stock-mcp-server-load-test`](spring-boot-ai-stock-mcp-server-load-test) sits next to the server and the agent. `./mvnw verify` compiles it and does not run it. JaCoCo is not applied to it. The reasons are in [ADR 7](docs/adr/0007-gatling-load-test-with-stub-provider.md).
@@ -1761,6 +1806,7 @@ Passed as Maven `-D` properties. An empty `users` or `duration` keeps the simula
 | `SameKeyBurstSimulation` | `users` callers send `getQuote ASELS` at the same moment | No failed requests, and at most 2 requests leave for the provider |
 | `MixedSteadySimulation` | A steady mix of `findSymbol "turk hava"`, `getQuote ASELS,THYAO`, and `getHistory ASELS 1d` | No failed requests, p95 under 5 s on the stub (15 s live), p99 under 15 s on the stub (30 s live). It prints how many callers the cache answered |
 | `DistinctKeysSimulation` | 500 different searches, stub only, one `X-User-Id` | No failed HTTP requests. Provider requests stay within the 30-a-minute caller limit. "Too many data requests" is expected for the rest and is not a defect |
+| `SoakSimulation` | Two callers a second send `getQuote ASELS` for 10 minutes, stub only | No failed requests, health `UP`, used heap less than double the start sample, quote-cache gauge at most 2, caller-budget gauge of one |
 
 The server keeps Tomcat's defaults: 200 request threads and an accept queue of 100. The load-test scripts do not change those. A same-key burst of 5,000 connections at once is larger than that queue. The operating system refuses the connections the acceptor has not taken, and Gatling's connect timeout is 10 seconds, so a connection still waiting to be accepted fails before the 120-second request timeout starts. A run on 2026-12-14 with the defaults showed the split: 2,576 of 5,000 `initialize` calls connected, 1,827 were refused, and 597 timed out at 10 seconds. The 2,424 that never connected also failed `initialized` and `getQuote`, because no `Mcp-Session-Id` was saved. The cache still held: one request left for the provider, and the stub received that one. The zero-failure assertion failed on the refused connections, not on a provider storm.
 
@@ -1808,7 +1854,16 @@ Run these from the repository root. Each command starts the server, runs that on
 .\load-test.ps1 -Target stub -Simulation SameKeyBurst
 .\load-test.ps1 -Target stub -Simulation MixedSteady
 .\load-test.ps1 -Target stub -Simulation DistinctKeys
+.\load-test.ps1 -Target stub -Simulation Soak
 .\load-test.ps1 -Target live -Simulation SameKeyBurst -Users 50
+```
+
+```bash
+./load-test.sh -Target stub -Simulation SameKeyBurst
+./load-test.sh -Target stub -Simulation MixedSteady
+./load-test.sh -Target stub -Simulation DistinctKeys
+./load-test.sh -Target stub -Simulation Soak
+./load-test.sh -Target live -Simulation SameKeyBurst -Users 50
 ```
 
 `cmd.exe` does not run a `.ps1` file. When PowerShell refuses scripts, this form allows that one command. The comment on each line is what the run is for.
@@ -1822,6 +1877,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target stub
 
 # 500 different searches from one caller. Provider requests stay within 30 a minute. The rest are the tool error, not a failed HTTP request.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target stub -Simulation DistinctKeys
+
+# Two callers a second ask for ASELS for 10 minutes. Heap stays under double the start sample, and the cache gauges stay small.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target stub -Simulation Soak
 
 # 50 callers ask for ASELS against the live TradingView and Yahoo endpoints.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target live -Simulation SameKeyBurst -Users 50
@@ -1841,6 +1899,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target live
 # 500 different searches from one caller. Provider requests stay within 30 a minute. The rest are the tool error, not a failed HTTP request.
 ./load-test.sh -Target stub -Simulation DistinctKeys
 
+# Two callers a second ask for ASELS for 10 minutes. Heap stays under double the start sample, and the cache gauges stay small.
+./load-test.sh -Target stub -Simulation Soak
+
 # 50 callers ask for ASELS against the live TradingView and Yahoo endpoints.
 ./load-test.sh -Target live -Simulation SameKeyBurst -Users 50
 ```
@@ -1855,6 +1916,10 @@ The smoke sends the path those checks skip. Twenty callers each do `initialize`,
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\load-test.ps1 -Target stub -Simulation SameKeyBurst -Users 20
+```
+
+```bash
+./load-test.sh -Target stub -Simulation SameKeyBurst -Users 20
 ```
 
 This command is the post-implementation check after a feature that changes the MCP server or the load-test module.
@@ -1893,3 +1958,4 @@ An architecture decision record (ADR) explains why a design choice was made: the
 | [8](docs/adr/0008-graceful-shutdown-for-an-in-flight-ask.md) | The agent shuts down gracefully and waits 140 seconds, the longest in-flight ask, before it drops a model round that has already started | Accepted | 2026-12-15 |
 | [9](docs/adr/0009-reject-unlisted-bist-tickers.md) | The MCP server answers a ticker that is not on Borsa Istanbul without calling a provider, and remembers a real Yahoo not-found for 10 minutes | Accepted | 2026-12-16 |
 | [10](docs/adr/0010-two-process-end-to-end-ask.md) | Verify starts the MCP server jar as its own process and sends one agent ask with a scripted model, so the wire is proven without an API key | Accepted | 2026-12-25 |
+| [11](docs/adr/0011-cache-size-metrics.md) | The quote cache, the not-found memory, and the caller-budget map publish their sizes on the metrics endpoint the server already exposes | Accepted | 2026-12-29 |

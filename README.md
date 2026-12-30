@@ -1731,6 +1731,19 @@ A run on 2026-12-29 used 31,299,008 bytes of heap at the start and 39,235,376 by
 
 The report from that run is `spring-boot-ai-stock-mcp-server-load-test/target/gatling/soaksimulation-20261229094722318/index.html`.
 
+### MCP Client Compatibility
+
+The aim is to lock how this MCP server answers `initialize` for more than one real client shape. `StockToolsMcpTests` talks to the server through the Spring AI MCP client. Gatling sends one initialize body. Another caller can still be valid with a different name, a tools capability object, or an older protocol version. These cases post raw Streamable HTTP so a later server or SDK change cannot silently break those shapes.
+
+The tests do not start Cursor or Gatling as a process. They send four initialize shapes with `java.net.http.HttpClient`:
+
+- **Gatling body.** Protocol `2025-06-18`, `clientInfo.name` `gatling`, empty capabilities, and `Accept: application/json, text/event-stream`. Pass is HTTP 200 and a `Mcp-Session-Id` header.
+- **Cursor-shaped client.** Same protocol, `clientInfo.name` `cursor`, and a `tools` capability object. Pass is HTTP 200 and a session id, then one `getQuote` for ASELS with `isError` false.
+- **Older protocol client.** Protocol `2024-11-05`, otherwise the Gatling body. The server accepts it: HTTP 200, a session id, and `protocolVersion` `2024-11-05` echoed back.
+- **Client with no `Accept` header.** The Gatling body without `Accept`. Pass is HTTP 400 and `Invalid Accept headers. Expected TEXT_EVENT_STREAM and APPLICATION_JSON`.
+
+`./mvnw verify` starts the MCP server on a random port and mocks the providers. The accepted current version is `2025-06-18`. No API key is required.
+
 ## Load Testing MCP Stock Server
 
 The load test drives one MCP server instance and does not start the agent. Gatling's Java DSL sends the same Streamable HTTP calls an MCP client sends, so the run measures the server, its cache, and its provider limits. The module [`spring-boot-ai-stock-mcp-server-load-test`](spring-boot-ai-stock-mcp-server-load-test) sits next to the server and the agent. `./mvnw verify` compiles it and does not run it. JaCoCo is not applied to it. The reasons are in [ADR 7](docs/adr/0007-gatling-load-test-with-stub-provider.md).

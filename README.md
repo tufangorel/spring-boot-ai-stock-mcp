@@ -168,7 +168,7 @@ Tickers can be written as `asels`, `ASELS.IS` or `BIST:ASELS`. Each quote has it
 | `1y` | `1wk`, `1d`, `1mo` |
 | `5y` | `1mo`, `1wk` |
 
-Invalid input, such as an unknown range, comes back as an MCP tool error with a message the model can act on. A tool argument whose letters are not English or Turkish is the tool error `The text must be in English or Turkish.` `findSymbol` accepts a company name or a ticker, such as `aselsan` or `turk hava`, and rejects a question with `Give a company name or ticker, not a question.` `getQuote` and `getHistory` still accept only a ticker. A ticker that Borsa Istanbul does not list, such as `AAPL`, is answered immediately once a complete listing is loaded: `getQuote` puts it in `notFound` and `getHistory` returns the existing not-found tool error. Neither call asks TradingView or Yahoo, and neither spends a provider permit. Until that listing has loaded, the call goes to the providers as it does today. See [Tickers Not Listed On Borsa Istanbul](#tickers-not-listed-on-borsa-istanbul).
+Invalid input, such as an unknown range, comes back as an MCP tool error with a message the model can act on. An unknown field on `findSymbol`, `getQuote`, or `getHistory` is the tool error `Unknown argument "…"`. `arguments` that are not a JSON object are a JSON-RPC error. Neither call reaches a provider. A tool argument whose letters are not English or Turkish is the tool error `The text must be in English or Turkish.` `findSymbol` accepts a company name or a ticker, such as `aselsan` or `turk hava`, and rejects a question with `Give a company name or ticker, not a question.` `getQuote` and `getHistory` still accept only a ticker. A ticker that Borsa Istanbul does not list, such as `AAPL`, is answered immediately once a complete listing is loaded: `getQuote` puts it in `notFound` and `getHistory` returns the existing not-found tool error. Neither call asks TradingView or Yahoo, and neither spends a provider permit. Until that listing has loaded, the call goes to the providers as it does today. See [Tickers Not Listed On Borsa Istanbul](#tickers-not-listed-on-borsa-istanbul).
 
 ```mermaid
 flowchart TD
@@ -890,7 +890,7 @@ flowchart LR
 
 The budget is kept per `X-User-Id` header on the MCP POST. `AskUserRateLimitFilter` accepts the user id of an ask, and `McpTracePropagation` sends that same value on each MCP POST beside `traceparent`, so an ask from `ada` spends `ada`'s budget. It is a header, not part of the tool arguments. [`.cursor/mcp.json`](.cursor/mcp.json) sends `X-User-Id: cursor`, and the Claude Code command above sends `X-User-Id: claude`, so those two are separate budgets. A client that sends no header, or a blank one, uses the shared key `anonymous`. `Mcp-Session-Id` and the `clientInfo.name` a client reports at initialization are not the key. The header is a label the caller chooses, not a login.
 
-There is no servlet filter on the server. `StockConfig` gives the WebMvc transport `McpCaller` as its context extractor, which reads the header of each HTTP request into the MCP transport context. The SDK hands that context to the tool for that request. `StockTools` passes the caller to `QuoteService`, and `ProviderBudget` holds the limits.
+The budget is not a servlet filter. `StockConfig` gives the WebMvc transport `McpCaller` as its context extractor, which reads the header of each HTTP request into the MCP transport context. The SDK hands that context to the tool for that request. `StockTools` passes the caller to `QuoteService`, and `ProviderBudget` holds the limits. `McpToolCallFilter` runs on `POST /mcp` and rejects a `tools/call` whose `arguments` are not a JSON object, or that names a field the tool does not declare, before the SDK runs.
 
 Only a request that is about to leave the server is counted:
 
@@ -1673,7 +1673,7 @@ JaCoCo writes coverage reports to `target/site/jacoco` in each module. `./mvnw v
     <tr>
       <td><code>spring-boot-ai-stock-mcp-server</code></td>
       <td>Unit tests and the MCP client test</td>
-      <td style="background-color:#ffe2b8">99.6%</td>
+      <td style="background-color:#ffe2b8">99.7%</td>
       <td style="background-color:#ffe2b8">99.6%</td>
     </tr>
     <tr>
@@ -1743,6 +1743,106 @@ The tests do not start Cursor or Gatling as a process. They send four initialize
 - **Client with no `Accept` header.** The Gatling body without `Accept`. Pass is HTTP 400 and `Invalid Accept headers. Expected TEXT_EVENT_STREAM and APPLICATION_JSON`.
 
 `./mvnw verify` starts the MCP server on a random port and mocks the providers. The accepted current version is `2025-06-18`. No API key is required.
+
+### Argument Fuzzing
+
+Fuzz testing sends unexpected, malformed, or oversized input to a program and checks that the program stays in a controlled failure. The aim is to find crashes, empty answers, and accidental success on inputs that a happy-path test never sends.
+
+A test with valid arguments shows that a well-formed call works. A fuzz run looks for failures that appear only when the input is wrong:
+
+- An empty, null, or wrongly typed field
+- A value that is far larger than a real caller would send
+- An extra field the schema does not declare
+- A missing required field
+- An unknown operation name
+- A JSON shape the handler did not expect, such as an array where an object belongs
+
+In this project, the fuzz is a fixed corpus of bad `tools/call` arguments on a live MCP session. It checks that `/mcp` stays a client error and that a rejected call does not reach a provider. The corpus is fixed, so a failure is a server change. Random cases would make `./mvnw verify` flaky.
+
+A fixed corpus of bad tool arguments checks that `/mcp` stays a client error, which the valid-argument tests do not. `StockToolsMcpTests` calls `getQuote`, `getHistory`, and `findSymbol` with valid arguments. An MCP client can still send an empty list, a wrong JSON type, or an unknown tool name through `/mcp` without a model.
+
+`./mvnw verify` starts the MCP server on a random port, mocks the providers, and posts one live session of these calls with `java.net.http.HttpClient`:
+
+- `getQuote` with `symbols` empty, null, a string, one 10,000-character symbol, 1,000 symbols, and an unknown extra field
+- `getHistory` with the end before the start, and with no symbol
+- `findSymbol` with an empty query
+- `tools/call` for an unknown tool name, and with `arguments` as a JSON array
+
+These are the request bodies. Each call uses `id` 2. The 10,000-character symbol is the letter `A` repeated 10,000 times. The 1,000-symbol list is `"S0"` through `"S999"`.
+
+`getQuote` with empty `symbols`:
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "getQuote", "arguments": { "symbols": [] } } }
+```
+
+`getQuote` with null `symbols`:
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "getQuote", "arguments": { "symbols": null } } }
+```
+
+`getQuote` with `symbols` as a string:
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "getQuote", "arguments": { "symbols": "ASELS" } } }
+```
+
+`getQuote` with one 10,000-character symbol:
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "getQuote", "arguments": { "symbols": ["AAA…"] } } }
+```
+
+`getQuote` with 1,000 symbols:
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "getQuote", "arguments": { "symbols": ["S0", "S1", "…", "S999"] } } }
+```
+
+`getQuote` with an unknown extra field:
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "getQuote", "arguments": { "symbols": ["ASELS"], "extra": true } } }
+```
+
+`getHistory` with the end before the start:
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "getHistory", "arguments": { "symbol": "ASELS", "range": "1d", "start": "2026-12-31", "end": "2026-01-01" } } }
+```
+
+`getHistory` with no symbol:
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "getHistory", "arguments": { "range": "1d" } } }
+```
+
+`findSymbol` with an empty query:
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "findSymbol", "arguments": { "query": "" } } }
+```
+
+Unknown tool name:
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "noSuchTool", "arguments": {} } }
+```
+
+`arguments` as a JSON array:
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "getQuote", "arguments": [] } }
+```
+
+The valid ASELS call in the same class:
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "getQuote", "arguments": { "symbols": ["ASELS"] } } }
+```
+
+A pass for every row is an `/mcp` status other than 500, a tool error or a JSON-RPC error, and no provider mock call. A valid ASELS `getQuote` in the same class still calls the mock once. No API key is required. The corpus decision is in [ADR 12](docs/adr/0012-fixed-argument-fuzz-corpus.md). Rejecting an unknown field and a non-object `arguments` value is in [ADR 13](docs/adr/0013-reject-undeclared-tool-arguments.md).
 
 ## Load Testing MCP Stock Server
 
@@ -1972,3 +2072,5 @@ An architecture decision record (ADR) explains why a design choice was made: the
 | [9](docs/adr/0009-reject-unlisted-bist-tickers.md) | The MCP server answers a ticker that is not on Borsa Istanbul without calling a provider, and remembers a real Yahoo not-found for 10 minutes | Accepted | 2026-12-16 |
 | [10](docs/adr/0010-two-process-end-to-end-ask.md) | Verify starts the MCP server jar as its own process and sends one agent ask with a scripted model, so the wire is proven without an API key | Accepted | 2026-12-25 |
 | [11](docs/adr/0011-cache-size-metrics.md) | The quote cache, the not-found memory, and the caller-budget map publish their sizes on the metrics endpoint the server already exposes | Accepted | 2026-12-29 |
+| [12](docs/adr/0012-fixed-argument-fuzz-corpus.md) | A fixed corpus of bad tool arguments runs inside `./mvnw verify` | Accepted | 2026-12-31 |
+| [13](docs/adr/0013-reject-undeclared-tool-arguments.md) | `POST /mcp` rejects a `tools/call` whose `arguments` are not a JSON object, or that names a field the tool does not declare | Accepted | 2026-12-31 |

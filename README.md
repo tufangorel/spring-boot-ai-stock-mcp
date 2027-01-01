@@ -1844,6 +1844,48 @@ The valid ASELS call in the same class:
 
 A pass for every row is an `/mcp` status other than 500, a tool error or a JSON-RPC error, and no provider mock call. A valid ASELS `getQuote` in the same class still calls the mock once. No API key is required. The corpus decision is in [ADR 12](docs/adr/0012-fixed-argument-fuzz-corpus.md). Rejecting an unknown field and a non-object `arguments` value is in [ADR 13](docs/adr/0013-reject-undeclared-tool-arguments.md).
 
+### Synthetic Probe
+
+An outside script calls `findSymbol` and `getQuote`, which the health groups do not. `GET /actuator/health` can be `UP` while those tools are broken. [`load-test.ps1`](load-test.ps1) starts its own server and stops the host JVM that is running the jar, so it cannot check a server that is already up.
+
+[`probe.ps1`](probe.ps1) and [`probe.sh`](probe.sh) only talk to a server that is already listening. The default address is `http://127.0.0.1:8081`. They send `X-User-Id: probe`, open a Streamable HTTP session with protocol `2025-06-18`, call `findSymbol` with query `aselsan`, then `getQuote` with symbols `["ASELS"]`. A pass is HTTP 200, `"isError":false`, and `ASELS` in both tool bodies. A failure exits non-zero. The script does not start or stop the server. `./mvnw verify` does not run it. No API key is required. The decision is in [ADR 14](docs/adr/0014-external-synthetic-probe.md).
+
+Point the server at the local stub so TradingView and Yahoo are not required. Start the stub on `127.0.0.1:9090`, then start the server:
+
+```powershell
+java -jar spring-boot-ai-stock-mcp-server/target/spring-boot-ai-stock-mcp-server-0.0.1-SNAPSHOT.jar --stocks.trading-view-url=http://127.0.0.1:9090 --stocks.yahoo-url=http://127.0.0.1:9090
+```
+
+```bash
+java -jar spring-boot-ai-stock-mcp-server/target/spring-boot-ai-stock-mcp-server-0.0.1-SNAPSHOT.jar --stocks.trading-view-url=http://127.0.0.1:9090 --stocks.yahoo-url=http://127.0.0.1:9090
+```
+
+Then run the probe from the repository root:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\probe.ps1
+```
+
+```bash
+./probe.sh
+```
+
+A passing run prints:
+
+```
+findSymbol: HTTP 200, "isError":false, ASELS
+getQuote: HTTP 200, "isError":false, ASELS
+```
+
+Each line is one tool call. `HTTP 200` means `/mcp` answered. `"isError":false` means the tool itself did not fail. `ASELS` means the body contained that ticker: `findSymbol` found it for `aselsan`, and `getQuote` returned it for `["ASELS"]`. Both lines and exit 0 mean the running server accepted a real MCP session and both tools answered.
+
+Typical places:
+
+- After you start the server jar locally, to confirm `findSymbol` and `getQuote` actually answer.
+- Against a stub-backed local server, so TradingView and Yahoo are not required.
+- Against a live local server, if you want the same check with real providers.
+- From another machine or a later ops check, as long as that host can reach `/mcp`. Pass another base URL with `-BaseUrl` on `probe.ps1`, or as the first argument to `probe.sh`.
+
 ## Load Testing MCP Stock Server
 
 The load test drives one MCP server instance and does not start the agent. Gatling's Java DSL sends the same Streamable HTTP calls an MCP client sends, so the run measures the server, its cache, and its provider limits. The module [`spring-boot-ai-stock-mcp-server-load-test`](spring-boot-ai-stock-mcp-server-load-test) sits next to the server and the agent. `./mvnw verify` compiles it and does not run it. JaCoCo is not applied to it. The reasons are in [ADR 7](docs/adr/0007-gatling-load-test-with-stub-provider.md).
@@ -2074,3 +2116,4 @@ An architecture decision record (ADR) explains why a design choice was made: the
 | [11](docs/adr/0011-cache-size-metrics.md) | The quote cache, the not-found memory, and the caller-budget map publish their sizes on the metrics endpoint the server already exposes | Accepted | 2026-12-29 |
 | [12](docs/adr/0012-fixed-argument-fuzz-corpus.md) | A fixed corpus of bad tool arguments runs inside `./mvnw verify` | Accepted | 2026-12-31 |
 | [13](docs/adr/0013-reject-undeclared-tool-arguments.md) | `POST /mcp` rejects a `tools/call` whose `arguments` are not a JSON object, or that names a field the tool does not declare | Accepted | 2026-12-31 |
+| [14](docs/adr/0014-external-synthetic-probe.md) | The synthetic probe is an external script that calls `findSymbol` and `getQuote` on a server that is already running | Accepted | 2027-01-01 |
